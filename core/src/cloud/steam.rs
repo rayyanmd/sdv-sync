@@ -160,6 +160,10 @@ impl SteamCloud {
                 file_sha: Some(sha.clone()),
                 time_stamp: Some(blob.mtime_unix.max(0) as u64),
                 filename: Some(name.to_string()),
+                // All platforms (the proto default 0xFFFFFFFF), sent explicitly so
+                // the file stays visible to the PC game whatever Steam assumes
+                // for an absent field.
+                platforms_to_sync: Some(u32::MAX),
                 cell_id: Some(self.conn.cell_id()),
                 can_encrypt: Some(false),
                 is_shared_file: Some(false),
