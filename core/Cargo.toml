@@ -3,12 +3,41 @@ name = "sdv_sync_core"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+fake = []
+# Enables the uniffi-bindgen CLI binary only; the Android .so is built without it.
+bindgen = ["uniffi/cli"]
+
 [dependencies]
+uniffi = { version = "0.28", features = ["tokio"] }
+async-trait = "0.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sha1 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 steam-vent = "0.5.0"
+rustls = "0.23.31"
+webpki-roots = "1"
 steam-vent-proto-steam = "0.5.2"
 tokio = { version = "1.54.2", features = ["full"] }
+quick-xml = "0.42.0"
 
 [dev-dependencies]
 rpassword = "7.5.5"
-zip = "9.9.0"
+
+[[test]]
+name = "cloud_fake"
+required-features = ["fake"]
+
+[[test]]
+name = "engine"
+required-features = ["fake"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

@@ -1,14 +1,19 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
-}
+uniffi::setup_scaffolding!();
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub mod backup;
+pub mod cloud;
+pub mod engine;
+pub mod manifest;
+pub mod model;
+pub mod paths;
+pub mod plan;
+pub mod savegame;
+pub mod store;
+#[cfg(feature = "fake")]
+pub mod testing;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
+/// The core crate's version (Cargo `package.version`), for the app's about line and binding checks.
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
 }

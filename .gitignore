@@ -1,5 +1,6 @@
 target/
 android/.gradle/
+android/.kotlin/
 android/build/
 android/app/build/
 local.properties
@@ -7,3 +8,5 @@ android/app/src/main/jniLibs/
 .env
 .steam-token
 spike-output/
+.superpowers/
+.DS_Store
