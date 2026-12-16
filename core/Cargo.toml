@@ -1,0 +1,14 @@
+[package]
+name = "sdv_sync_core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+steam-vent = "0.5.0"
+steam-vent-proto-steam = "0.5.2"
+tokio = { version = "1.54.2", features = ["full"] }
+
+[dev-dependencies]
+rpassword = "7.5.5"
+zip = "9.9.0"
