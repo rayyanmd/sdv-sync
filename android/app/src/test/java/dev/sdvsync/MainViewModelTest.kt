@@ -1,6 +1,7 @@
 package dev.sdvsync
 
 import android.net.Uri
+import dev.sdvsync.auth.TokenSaveException
 import dev.sdvsync.ui.Engine
 import dev.sdvsync.ui.EngineFactory
 import dev.sdvsync.ui.MainViewModel
@@ -311,6 +312,18 @@ class MainViewModelTest {
         assertNull(vm.state.value.treeUri)
         assertTrue(factory.opened.isEmpty())
         assertFalse(vm.state.value.busy)
+    }
+
+    @Test
+    fun token_save_failure_shows_banner_instead_of_crashing() {
+        val err = TokenSaveException(java.security.ProviderException("keystore daemon died"))
+        val vm = vm(FakeFolder(saved = SAVES), FakeFactory(FakeEngine(), openError = err))
+
+        vm.start()
+
+        assertTrue(vm.state.value.banner!!.startsWith("Couldn't store the Steam session"))
+        assertFalse(vm.state.value.busy)
+        assertFalse(vm.authExpired.value)
     }
 
     private companion object {

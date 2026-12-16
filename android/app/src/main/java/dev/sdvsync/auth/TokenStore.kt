@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -16,19 +17,35 @@ import javax.crypto.spec.GCMParameterSpec
  * AES-256-GCM key that lives in the Android Keystore (alias `sdvsync_token`);
  * only its ciphertext and IV are written to SharedPreferences `auth`.
  * The Steam password is never stored.
+ *
+ * @param openKeyStore test-only: opens the Keystore (tests inject failures).
  */
-class TokenStore(ctx: Context) {
+class TokenStore(
+    ctx: Context,
+    private val openKeyStore: () -> KeyStore = { KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) } },
+) {
     private val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** @throws TokenSaveException if the Keystore or storage fails; nothing is half-saved. */
     fun save(user: String, token: String) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val ct = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
-        prefs.edit()
-            .putString(KEY_USER, user)
-            .putString(KEY_IV, b64(cipher.iv))
-            .putString(KEY_CT, b64(ct))
-            .commit()
+        val ok = try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val ct = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+            prefs.edit()
+                .putString(KEY_USER, user)
+                .putString(KEY_IV, b64(cipher.iv))
+                .putString(KEY_CT, b64(ct))
+                .commit()
+        } catch (e: GeneralSecurityException) {
+            throw TokenSaveException(e)
+        } catch (e: IOException) {
+            throw TokenSaveException(e)
+        } catch (e: RuntimeException) {
+            // ProviderException and friends from the Keystore daemon.
+            throw TokenSaveException(e)
+        }
+        if (!ok) throw TokenSaveException(IOException("prefs commit failed"))
     }
 
     /** The saved (user, token), or null if nothing is saved or it can't be decrypted. */
@@ -42,10 +59,15 @@ class TokenStore(ctx: Context) {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, unb64(iv)))
             user to String(cipher.doFinal(unb64(ct)), Charsets.UTF_8)
         } catch (e: GeneralSecurityException) {
-            // Key replaced or data tampered with: the stored token is unusable.
+            // Key replaced or data tampered with (or KeyStoreException): the stored token is unusable.
             clear()
             null
-        } catch (e: IllegalArgumentException) {
+        } catch (e: IOException) {
+            // KeyStore.load failed.
+            clear()
+            null
+        } catch (e: RuntimeException) {
+            // ProviderException from the Keystore, IllegalArgumentException from bad Base64.
             clear()
             null
         }
@@ -55,9 +77,7 @@ class TokenStore(ctx: Context) {
         prefs.edit().clear().commit()
     }
 
-    private fun keyStore() = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-
-    private fun existingKey(): SecretKey? = keyStore().getKey(ALIAS, null) as SecretKey?
+    private fun existingKey(): SecretKey? = openKeyStore().getKey(ALIAS, null) as SecretKey?
 
     private fun key(): SecretKey = existingKey() ?: KeyGenerator
         .getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
@@ -86,3 +106,6 @@ class TokenStore(ctx: Context) {
         const val KEY_CT = "token_ct"
     }
 }
+
+/** The session couldn't be stored (Keystore or storage failure). Never carries the token. */
+class TokenSaveException(cause: Throwable) : Exception("couldn't store the Steam session: $cause", cause)

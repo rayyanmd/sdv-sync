@@ -66,7 +66,7 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
         busy = true
         return try {
             val cloud = SteamCloud.loginToken(user, token)
-            tokens.save(user, cloud.refreshToken())
+            if (!saveSession(user, cloud)) return null
             signedInUser = user
             message = null
             cloud
@@ -87,7 +87,7 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
         message = null
         return try {
             val cloud = SteamCloud.loginPassword(user, pass, guard)
-            tokens.save(user, cloud.refreshToken())
+            if (!saveSession(user, cloud)) return null
             signedInUser = user
             cloud
         } catch (e: CloudException) {
@@ -103,9 +103,27 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
         }
     }
 
+    /**
+     * Stores the session's refresh token. On a Keystore/storage failure shows the
+     * error, closes [cloud] and returns false: a session that can't be stored
+     * would be lost on the next start.
+     */
+    private fun saveSession(user: String, cloud: SteamCloud): Boolean =
+        try {
+            tokens.save(user, cloud.refreshToken())
+            true
+        } catch (e: TokenSaveException) {
+            message = tokenSaveError(e)
+            cloud.close()
+            false
+        }
+
     /** A Rust panic surfaced by UniFFI: show it instead of crashing the app. */
     private fun internalError(e: InternalException) = "Internal error, please report it: ${e.message}"
 }
+
+/** User-facing text for a session that couldn't be stored (never includes the token). */
+fun tokenSaveError(e: TokenSaveException) = "Couldn't store the Steam session on this phone. Try again. (${e.cause})"
 
 /** User-facing text for a Steam error. */
 fun describeCloudError(e: CloudException): String = when (e) {

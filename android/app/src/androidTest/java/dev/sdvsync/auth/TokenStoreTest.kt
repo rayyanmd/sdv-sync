@@ -4,11 +4,15 @@ import android.content.Context
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.IOException
+import java.security.KeyStoreException
+import java.security.ProviderException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,6 +50,30 @@ class TokenStoreTest {
     fun clear_then_load_is_null() {
         store.save(user, token)
         store.clear()
+        assertNull(store.load())
+    }
+
+    @Test
+    fun broken_keystore_on_load_clears_and_returns_null() {
+        store.save(user, token)
+        for (failure in listOf<Exception>(ProviderException("keystore daemon died"), IOException("keystore load"), KeyStoreException("no keystore"))) {
+            store.save(user, token)
+            val broken = TokenStore(ctx) { throw failure }
+            assertNull("$failure", broken.load())
+            assertNull("stored session cleared after $failure", store.load())
+        }
+    }
+
+    @Test
+    fun broken_keystore_on_save_throws_TokenSaveException() {
+        for (failure in listOf<Exception>(ProviderException("keystore daemon died"), IOException("keystore load"), KeyStoreException("no keystore"))) {
+            try {
+                TokenStore(ctx) { throw failure }.save(user, token)
+                fail("expected TokenSaveException for $failure")
+            } catch (e: TokenSaveException) {
+                assertFalse("token in message", e.message.orEmpty().contains(token))
+            }
+        }
         assertNull(store.load())
     }
 

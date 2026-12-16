@@ -5,8 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.sdvsync.auth.TokenSaveException
 import dev.sdvsync.auth.TokenStore
 import dev.sdvsync.auth.describeCloudError
+import dev.sdvsync.auth.tokenSaveError
 import dev.sdvsync.store.FolderStore
 import dev.sdvsync.store.validateTree
 import java.io.File
@@ -215,10 +217,11 @@ class MainViewModel(
         }
 
         private fun isEngineError(e: Exception) =
-            e is CloudException || e is SyncException || e is InternalException
+            e is CloudException || e is SyncException || e is InternalException || e is TokenSaveException
 
         fun errorBanner(e: Exception): String = when (e) {
             is CloudException -> describeCloudError(e)
+            is TokenSaveException -> tokenSaveError(e)
             is InternalException -> "Internal error, please report it: ${e.message}"
             is SyncException.Cloud -> describeCloudError(e.e)
             is SyncException.GameRunning -> "Close Cinderbox first, then sync again."
