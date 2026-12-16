@@ -45,7 +45,7 @@ Implemented in `core/src/cloud/steam.rs` (`SteamCloud::upload_batch`). Verified 
 4. `Cloud.ClientCommitFileUpload#1` `{ transfer_succeeded, appid, file_sha, filename }` → `file_committed` must be true. `SteamCloud` sends the commits only after every file in the batch has transferred; after a failed transfer it sends `transfer_succeeded: false` for every begun file instead.
 5. `Cloud.CompleteAppUploadBatchBlocking#1` `{ appid, batch_id, batch_eresult: 1 (OK) }`; on any failure `batch_eresult: 2 (Fail)` and the error is returned.
 
-Caveat: Steam commits per file. Deferring commits means a dropped connection during transfers commits nothing, but a failure during the commit phase itself (rare: small RPCs after all data is sent) can leave earlier files of the batch committed; the failed batch result does not roll them back. Only the single-file path (begin, PUT, commit, complete) was run live; the multi-file ordering (all begins/PUTs, then all commits) is not live-verified.
+Caveat: Steam commits per file. Deferring commits means a dropped connection during transfers commits nothing, but a failure during the commit phase itself (rare: small RPCs after all data is sent) can leave earlier files of the batch committed; the failed batch result does not roll them back. The multi-file ordering (all begins/PUTs, then all commits) was **verified live on 2026-12-16** with a 2-file batch (`SdvSyncTest_1/SaveGameInfo` + `SdvSyncTest_1/SdvSyncTest_1`): both listed with the right SHA-1 and size, downloaded byte-identical, then deleted (27 cloud files before and after).
 
 ## Delete
 
