@@ -58,3 +58,12 @@ fn dot_farm_folders_are_none() {
         assert!(!is_farm_rel(rel), "{rel}");
     }
 }
+
+#[test]
+fn dot_files_inside_farms_are_none() {
+    // FolderStore skips dot files when listing and refuses to write them.
+    for rel in ["Farm_1/.DS_Store", "Farm_1/.nomedia", "Farm_1/.sdvsync"] {
+        assert_eq!(cloud_name_to_rel(&full(rel)), None, "{rel}");
+        assert!(!is_farm_rel(rel), "{rel}");
+    }
+}

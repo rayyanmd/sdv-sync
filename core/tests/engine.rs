@@ -29,6 +29,10 @@ impl LocalStore for MemStore {
     }
     fn write_farm_atomic(&self, farm_id: String, files: Vec<FileBlob>) -> Result<(), StoreError> {
         let mut m = self.files.lock().unwrap();
+        // Like FolderStore: dot files are never written.
+        if files.iter().any(|f| f.rel_path.split('/').nth(1).is_none_or(|n| n.starts_with('.'))) {
+            return Err(StoreError::Io { msg: "bad file".into() });
+        }
         let prefix = format!("{farm_id}/");
         m.retain(|k, _| !k.starts_with(&prefix));
         for f in files {
@@ -136,6 +140,26 @@ async fn first_sync_downloads_cloud_only_farm() {
     assert_eq!(phone.len(), 2, "{:?}", phone.keys());
     assert_eq!(phone["Bob_123/Bob_123"], b"cloud-data");
     assert!(env.manifest().farms.contains_key("Bob_123"));
+}
+
+#[tokio::test]
+async fn cloud_dot_file_in_farm_is_ignored() {
+    let env = Env::new("dotfile");
+    let cloud = Arc::new(FakeCloud::new());
+    put_cloud(&cloud, "Farm_1/SaveGameInfo", &info("Ann", "1.6.15"));
+    put_cloud(&cloud, "Farm_1/Farm_1", b"cloud-data");
+    put_cloud(&cloud, "Farm_1/.DS_Store", b"junk");
+
+    let st = env.engine(cloud.clone()).preview().await.unwrap();
+    assert_eq!(st.len(), 1);
+    assert_eq!(st[0].action, Action::Download);
+    let r = env.engine(cloud.clone()).sync(no_res()).await.unwrap();
+    assert_eq!(r.downloaded, vec!["Farm_1".to_string()]);
+    let phone = env.phone();
+    assert_eq!(phone.keys().cloned().collect::<Vec<_>>(), vec!["Farm_1/Farm_1", "Farm_1/SaveGameInfo"]);
+
+    let st = env.engine(cloud).preview().await.unwrap();
+    assert_eq!(st[0].action, Action::InSync);
 }
 
 #[tokio::test]
@@ -323,6 +347,7 @@ async fn malformed_local_paths_are_ignored() {
         "Bob_123/",
         ".sdvsync-tmp-Bob_123/Bob_123",
         ".sdvsync-old-Bob_123/Bob_123",
+        "Bob_123/.nomedia",
     ] {
         env.put_phone(bad, b"bad");
     }
