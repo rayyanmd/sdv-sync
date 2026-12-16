@@ -2016,6 +2016,7 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "rpassword",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -2023,6 +2024,7 @@ dependencies = [
  "steam-vent-proto-steam",
  "tokio",
  "uniffi",
+ "webpki-roots 1.0.12",
  "zip",
 ]
 

@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import uniffi.sdv_sync_core.CloudException
 import uniffi.sdv_sync_core.GuardKind
 import uniffi.sdv_sync_core.GuardPrompt
+import uniffi.sdv_sync_core.InternalException
 import uniffi.sdv_sync_core.SteamCloud
 
 /**
@@ -67,6 +68,9 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
             if (e is CloudException.AuthExpired) tokens.clear()
             message = describe(e)
             null
+        } catch (e: InternalException) {
+            message = internalError(e)
+            null
         } finally {
             busy = false
         }
@@ -83,12 +87,18 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
         } catch (e: CloudException) {
             message = describe(e)
             null
+        } catch (e: InternalException) {
+            message = internalError(e)
+            null
         } finally {
             // Never leave the Rust callback thread blocked (e.g. if this coroutine is cancelled).
             submitGuardCode(null)
             busy = false
         }
     }
+
+    /** A Rust panic surfaced by UniFFI: show it instead of crashing the app. */
+    private fun internalError(e: InternalException) = "Internal error, please report it: ${e.message}"
 
     private fun describe(e: CloudException): String = when (e) {
         is CloudException.AuthExpired -> "Steam session expired, sign in again"

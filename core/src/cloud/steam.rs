@@ -10,7 +10,9 @@ use steam_vent::auth::{
     AuthConfirmationHandler, ConfirmationAction, ConfirmationMethod, DeviceConfirmationHandler,
     GuardDataStore, GuardTokenType, UserProvidedAuthConfirmationHandler,
 };
-use steam_vent::{Connection, ConnectionError, ConnectionTrait, EResult, LoginError, NetworkError, ServerList};
+use steam_vent::{
+    Connection, ConnectionError, ConnectionTrait, DiscoverOptions, EResult, LoginError, NetworkError, ServerList,
+};
 use steam_vent_proto_steam::steammessages_cloud_steamclient::{
     CCloud_BeginAppUploadBatch_Request, CCloud_ClientBeginFileUpload_Request,
     CCloud_ClientCommitFileUpload_Request, CCloud_ClientDeleteFile_Request,
@@ -411,7 +413,8 @@ pub(crate) fn duplicate_confirmed(listing: &[CloudFile], name: &str, sha1_hex: &
 }
 
 async fn discover() -> Result<ServerList, CloudError> {
-    ServerList::discover()
+    let client = http_client(CONNECT_TIMEOUT, READ_TIMEOUT)?;
+    ServerList::discover_with(DiscoverOptions::default().with_web_client(client))
         .await
         .map_err(|e| CloudError::Network { msg: format!("Steam server discovery: {e}") })
 }
@@ -435,7 +438,8 @@ pub(crate) fn map_token_login_error(e: ConnectionError) -> CloudError {
 
 fn map_password_login_error(e: ConnectionError) -> CloudError {
     match e {
-        ConnectionError::LoginError(LoginError::InvalidCredentials) => CloudError::InvalidCredentials,
+        ConnectionError::LoginError(LoginError::InvalidCredentials)
+        | ConnectionError::Network(NetworkError::ApiError(EResult::InvalidPassword)) => CloudError::InvalidCredentials,
         other => map_common(other),
     }
 }
@@ -464,10 +468,25 @@ fn net_err(what: &str, e: NetworkError) -> CloudError {
 /// `CloudError::Network`, via `http_err`) instead of hanging the sync.
 fn http_client(connect: Duration, read: Duration) -> Result<reqwest::Client, CloudError> {
     reqwest::Client::builder()
+        .use_preconfigured_tls(tls_config())
         .connect_timeout(connect)
         .read_timeout(read)
         .build()
         .map_err(|e| CloudError::Protocol { msg: format!("HTTP client setup: {e}") })
+}
+
+/// TLS for every HTTPS request, verified against the bundled Mozilla roots
+/// (`webpki-roots`, as steam-vent's websocket transport does). reqwest's default
+/// rustls verifier is `rustls-platform-verifier`, which on Android needs JNI
+/// initialisation plus a Kotlin component and otherwise fails every request
+/// with "Expect rustls-platform-verifier to be initialized".
+fn tls_config() -> rustls::ClientConfig {
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
 }
 
 fn http_err(e: reqwest::Error) -> CloudError {
@@ -530,6 +549,16 @@ mod tests {
     fn wrong_password_is_invalid_credentials() {
         assert_eq!(
             map_password_login_error(ConnectionError::LoginError(LoginError::InvalidCredentials)),
+            CloudError::InvalidCredentials
+        );
+    }
+
+    /// Seen live on Android 2026-12-17: Steam answers a wrong username/password
+    /// with an `InvalidPassword` API error, not `LoginError::InvalidCredentials`.
+    #[test]
+    fn wrong_password_api_error_is_invalid_credentials() {
+        assert_eq!(
+            map_password_login_error(ConnectionError::Network(NetworkError::ApiError(EResult::InvalidPassword))),
             CloudError::InvalidCredentials
         );
     }
