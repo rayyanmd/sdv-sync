@@ -17,7 +17,7 @@ type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 /// store is boxed into the engine.
 struct MemStore {
     files: Files,
-    running: Option<bool>,
+    running: Result<Option<bool>, StoreError>,
 }
 
 impl LocalStore for MemStore {
@@ -36,8 +36,8 @@ impl LocalStore for MemStore {
         }
         Ok(())
     }
-    fn is_game_running(&self) -> Option<bool> {
-        self.running
+    fn is_game_running(&self) -> Result<Option<bool>, StoreError> {
+        self.running.clone()
     }
 }
 
@@ -60,6 +60,14 @@ impl Env {
         self.dir.join("backups")
     }
     fn engine_with(&self, cloud: Arc<FakeCloud>, running: Option<bool>, game: Option<&str>) -> Arc<SyncEngine> {
+        self.engine_full(cloud, Ok(running), game)
+    }
+    fn engine_full(
+        &self,
+        cloud: Arc<FakeCloud>,
+        running: Result<Option<bool>, StoreError>,
+        game: Option<&str>,
+    ) -> Arc<SyncEngine> {
         let cloud: Arc<dyn CloudBackend> = cloud;
         SyncEngine::with_backend(
             cloud,
@@ -304,7 +312,18 @@ async fn preview_prefers_phone_name_and_falls_back_to_cloud() {
 async fn malformed_local_paths_are_ignored() {
     let env = Env::new("badpaths");
     env.put_phone("Bob_123/Bob_123", b"phone-data");
-    for bad in ["loose_file", "../evil/x", "Bob_123/../x", "./Bob_123", "Bob_123//x", "A/b/c", "/abs", "Bob_123/"] {
+    for bad in [
+        "loose_file",
+        "../evil/x",
+        "Bob_123/../x",
+        "./Bob_123",
+        "Bob_123//x",
+        "A/b/c",
+        "/abs",
+        "Bob_123/",
+        ".sdvsync-tmp-Bob_123/Bob_123",
+        ".sdvsync-old-Bob_123/Bob_123",
+    ] {
         env.put_phone(bad, b"bad");
     }
     let cloud = Arc::new(FakeCloud::new());
@@ -375,4 +394,102 @@ async fn upload_committed_but_err_is_recorded_as_in_sync_next_time() {
     let r = engine.sync(no_res()).await.unwrap();
     assert_eq!(r.downloaded, vec!["Bob_123".to_string()]);
     assert_eq!(env.phone()["Bob_123/Bob_123"], b"v3 from pc");
+}
+
+/// Real cloud farms carry files the phone never has (e.g. `_SVEMERG`, `- Copy`).
+/// Uploads don't delete them, so the base must remember each side separately.
+#[tokio::test]
+async fn cloud_only_extra_file_conflicts_once_then_tracks_changes() {
+    let env = Env::new("extrafile");
+    env.put_phone("Bob_123/Bob_123", b"phone-data");
+    let cloud = Arc::new(FakeCloud::new());
+    put_cloud(&cloud, "Bob_123/Bob_123", b"phone-data");
+    put_cloud(&cloud, "Bob_123/Bob_123_SVEMERG", b"emergency");
+    let engine = env.engine(cloud.clone());
+
+    let r = engine.sync(no_res()).await.unwrap();
+    assert_eq!(r.skipped_conflicts, vec!["Bob_123".to_string()]);
+    let res = HashMap::from([("Bob_123".to_string(), Resolution::KeepPhone)]);
+    let r = engine.sync(res).await.unwrap();
+    assert_eq!(r.uploaded, vec!["Bob_123".to_string()]);
+    assert_eq!(cloud.get(&rel_to_cloud_name("Bob_123/Bob_123_SVEMERG")), Some(b"emergency".to_vec()));
+    let base = env.manifest().farms["Bob_123"].clone();
+    assert_ne!(base.phone, base.cloud, "cloud keeps its extra file");
+
+    // Nothing changed on either side: InSync, not a Conflict.
+    let st = engine.preview().await.unwrap();
+    assert_eq!(st[0].action, Action::InSync, "{st:?}");
+    let r = engine.sync(no_res()).await.unwrap();
+    assert!(r.uploaded.is_empty() && r.downloaded.is_empty() && r.skipped_conflicts.is_empty(), "{r:?}");
+
+    // A phone-only change uploads.
+    env.put_phone("Bob_123/Bob_123", b"played on phone");
+    assert_eq!(engine.preview().await.unwrap()[0].action, Action::Upload);
+    let r = engine.sync(no_res()).await.unwrap();
+    assert_eq!(r.uploaded, vec!["Bob_123".to_string()]);
+    assert_eq!(cloud.get(&rel_to_cloud_name("Bob_123/Bob_123")), Some(b"played on phone".to_vec()));
+    assert_eq!(engine.preview().await.unwrap()[0].action, Action::InSync);
+
+    // A cloud-only change downloads.
+    put_cloud(&cloud, "Bob_123/Bob_123", b"played on pc");
+    assert_eq!(engine.preview().await.unwrap()[0].action, Action::Download);
+}
+
+/// Android shared storage is case-insensitive: writing cloud `Bob_1` would land
+/// in the phone's `bob_1` folder, which the scan filed under another id.
+#[tokio::test]
+async fn cloud_farm_matching_phone_farm_by_case_is_conflict() {
+    let env = Env::new("casetwin");
+    env.put_phone("bob_1/bob_1", b"phone-data");
+    let cloud = Arc::new(FakeCloud::new());
+    put_cloud(&cloud, "Bob_1/Bob_1", b"cloud-data");
+    let engine = env.engine(cloud.clone());
+
+    let st = engine.preview().await.unwrap();
+    let by: HashMap<_, _> = st.iter().map(|s| (s.farm_id.as_str(), s.action)).collect();
+    assert_eq!(by["Bob_1"], Action::Conflict, "{st:?}");
+
+    let before = env.phone();
+    let r = engine.sync(no_res()).await.unwrap();
+    assert!(r.skipped_conflicts.contains(&"Bob_1".to_string()), "{r:?}");
+    assert!(r.downloaded.is_empty(), "{r:?}");
+    assert_eq!(env.phone()["bob_1/bob_1"], before["bob_1/bob_1"]);
+    assert!(!env.phone().contains_key("Bob_1/Bob_1"));
+
+    // Keep Steam Cloud backs up the phone farm it would land on first.
+    let res = HashMap::from([("Bob_1".to_string(), Resolution::KeepCloud)]);
+    let r = engine.sync(res).await.unwrap();
+    assert_eq!(r.downloaded, vec!["Bob_1".to_string()]);
+    let bk = env.backups().join("bob_1/phone");
+    let stamp = std::fs::read_dir(&bk).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(std::fs::read(stamp.join("bob_1/bob_1")).unwrap(), b"phone-data");
+}
+
+#[tokio::test]
+async fn unreadable_manifest_is_local_error() {
+    let env = Env::new("badmanifest");
+    env.put_phone("Bob_123/Bob_123", b"phone-data");
+    std::fs::write(env.manifest_path(), b"{not json").unwrap();
+    let err = env.engine(Arc::new(FakeCloud::new())).sync(no_res()).await.unwrap_err();
+    assert!(matches!(err, SyncError::Local { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn backup_failure_is_local_error() {
+    let (env, cloud) = conflicting("badbackup");
+    std::fs::write(env.backups(), b"a file where the backup dir should be").unwrap();
+    let res = HashMap::from([("Bob_123".to_string(), Resolution::KeepCloud)]);
+    let err = env.engine(cloud).sync(res).await.unwrap_err();
+    assert!(matches!(err, SyncError::Local { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn game_running_check_failure_is_store_error() {
+    let env = Env::new("runningerr");
+    env.put_phone("Bob_123/Bob_123", b"phone-data");
+    let cloud = Arc::new(FakeCloud::new());
+    let engine = env.engine_full(cloud.clone(), Err(StoreError::Io { msg: "kotlin threw".into() }), None);
+    let err = engine.sync(no_res()).await.unwrap_err();
+    assert!(matches!(err, SyncError::Store { e: StoreError::Io { .. } }), "{err:?}");
+    assert_eq!(cloud.get(&rel_to_cloud_name("Bob_123/Bob_123")), None);
 }

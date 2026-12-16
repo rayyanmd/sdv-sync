@@ -8,3 +8,4 @@ android/app/src/main/jniLibs/
 .steam-token
 spike-output/
 .superpowers/
+.DS_Store

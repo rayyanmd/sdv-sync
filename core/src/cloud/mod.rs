@@ -29,6 +29,8 @@ pub enum CloudError {
     AuthExpired,
     /// A Steam Guard confirmation is needed (or the user cancelled it).
     GuardRequired,
+    /// Wrong username or password on password sign-in.
+    InvalidCredentials,
     Network { msg: String },
     Protocol { msg: String },
 }
@@ -38,6 +40,7 @@ impl std::fmt::Display for CloudError {
         match self {
             CloudError::AuthExpired => write!(f, "Steam session expired, sign in again"),
             CloudError::GuardRequired => write!(f, "Steam Guard confirmation required"),
+            CloudError::InvalidCredentials => write!(f, "invalid Steam username or password"),
             CloudError::Network { msg } => write!(f, "network error: {msg}"),
             CloudError::Protocol { msg } => write!(f, "Steam Cloud error: {msg}"),
         }

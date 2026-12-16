@@ -24,6 +24,11 @@ pub fn fingerprint(f: &FarmSnapshot) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Per farm, with L/C the local/cloud fingerprints and P the manifest base:
+/// L absent -> Download; C absent -> Upload; L == C -> InSync; P absent ->
+/// Conflict; otherwise compare L with P.phone and C with P.cloud: neither
+/// changed -> InSync, only cloud -> Download, only phone -> Upload, both ->
+/// Conflict.
 pub fn plan(
     local: &[FarmSnapshot],
     cloud: &[FarmSnapshot],
@@ -36,19 +41,16 @@ pub fn plan(
         .map(|id| {
             let (lf, cf, p) = (l.get(id), c.get(id), last.farms.get(id));
             let action = match (lf, cf, p) {
-                (Some(l), Some(c), _) if l == c => Action::InSync,
                 (None, _, _) => Action::Download,
                 (_, None, _) => Action::Upload,
+                (Some(l), Some(c), _) if l == c => Action::InSync,
                 (_, _, None) => Action::Conflict,
-                (Some(l), Some(c), Some(p)) => {
-                    if l == p {
-                        Action::Download
-                    } else if c == p {
-                        Action::Upload
-                    } else {
-                        Action::Conflict
-                    }
-                }
+                (Some(l), Some(c), Some(p)) => match (*l != p.phone, *c != p.cloud) {
+                    (false, false) => Action::InSync,
+                    (false, true) => Action::Download,
+                    (true, false) => Action::Upload,
+                    (true, true) => Action::Conflict,
+                },
             };
             (id.to_string(), action)
         })

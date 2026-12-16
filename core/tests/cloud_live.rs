@@ -13,10 +13,11 @@ use sdv_sync_core::paths::CLOUD_SAVE_PREFIX;
 const TEST_FARM: &str = "SdvSyncTest_1/";
 
 fn creds() -> Option<(String, String)> {
-    if let (Ok(u), Ok(t)) = (std::env::var("STEAM_USER"), std::env::var("STEAM_REFRESH_TOKEN")) {
-        if !u.is_empty() && !t.is_empty() {
-            return Some((u, t));
-        }
+    if let (Ok(u), Ok(t)) = (std::env::var("STEAM_USER"), std::env::var("STEAM_REFRESH_TOKEN"))
+        && !u.is_empty()
+        && !t.is_empty()
+    {
+        return Some((u, t));
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.steam-token");
     let saved = std::fs::read_to_string(path).ok()?;

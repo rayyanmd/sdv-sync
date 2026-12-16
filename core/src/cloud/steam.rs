@@ -3,6 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use steam_vent::auth::{
@@ -23,6 +24,8 @@ use crate::model::FileBlob;
 const APP_ID: u32 = 413150;
 const MACHINE_NAME: &str = "sdv-sync";
 const PAGE_SIZE: u32 = 500;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Which Steam Guard code the user must type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -39,6 +42,10 @@ pub trait GuardPrompt: Send + Sync {
 }
 
 /// A logged-in Steam connection scoped to Stardew Valley's Steam Cloud.
+///
+/// The connection is not re-established after it drops. Callers build a fresh
+/// `SteamCloud` with `login_token` (and a fresh `SyncEngine` on it) for each
+/// preview/sync.
 #[derive(uniffi::Object)]
 pub struct SteamCloud {
     conn: Connection,
@@ -65,7 +72,7 @@ impl SteamCloud {
             .access_token()
             .ok_or_else(|| CloudError::Protocol { msg: "login returned no refresh token".into() })?
             .to_string();
-        Ok(Arc::new(Self::new(conn, refresh_token)))
+        Ok(Arc::new(Self::new(conn, refresh_token)?))
     }
 
     /// Later sign-ins with the stored refresh token (no password, no Guard).
@@ -75,7 +82,7 @@ impl SteamCloud {
         let conn = Connection::access(&servers, &user, &refresh_token)
             .await
             .map_err(map_token_login_error)?;
-        Ok(Arc::new(Self::new(conn, refresh_token)))
+        Ok(Arc::new(Self::new(conn, refresh_token)?))
     }
 
     /// The refresh token to store (encrypted) for `login_token`.
@@ -85,8 +92,8 @@ impl SteamCloud {
 }
 
 impl SteamCloud {
-    fn new(conn: Connection, refresh_token: String) -> Self {
-        SteamCloud { conn, refresh_token, http: reqwest::Client::new() }
+    fn new(conn: Connection, refresh_token: String) -> Result<Self, CloudError> {
+        Ok(SteamCloud { conn, refresh_token, http: http_client(CONNECT_TIMEOUT, READ_TIMEOUT)? })
     }
 
     /// Delete one cloud file (`Cloud.ClientDeleteFile#1`). Not part of
@@ -409,8 +416,10 @@ async fn discover() -> Result<ServerList, CloudError> {
         .map_err(|e| CloudError::Network { msg: format!("Steam server discovery: {e}") })
 }
 
+/// steam-vent 0.5's `EResult` has no `InvalidSignature`; `Revoked` covers a
+/// token revoked from the Steam account page.
 fn is_auth_eresult(r: EResult) -> bool {
-    matches!(r, EResult::AccessDenied | EResult::InvalidPassword | EResult::Expired)
+    matches!(r, EResult::AccessDenied | EResult::InvalidPassword | EResult::Expired | EResult::Revoked)
 }
 
 /// Token logon: a malformed, expired or revoked token means "sign in again".
@@ -426,9 +435,7 @@ pub(crate) fn map_token_login_error(e: ConnectionError) -> CloudError {
 
 fn map_password_login_error(e: ConnectionError) -> CloudError {
     match e {
-        ConnectionError::LoginError(LoginError::InvalidCredentials) => {
-            CloudError::Protocol { msg: "invalid Steam username or password".into() }
-        }
+        ConnectionError::LoginError(LoginError::InvalidCredentials) => CloudError::InvalidCredentials,
         other => map_common(other),
     }
 }
@@ -453,6 +460,16 @@ fn net_err(what: &str, e: NetworkError) -> CloudError {
     }
 }
 
+/// HTTP client for block transfers. A stalled connect or read fails (as
+/// `CloudError::Network`, via `http_err`) instead of hanging the sync.
+fn http_client(connect: Duration, read: Duration) -> Result<reqwest::Client, CloudError> {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .read_timeout(read)
+        .build()
+        .map_err(|e| CloudError::Protocol { msg: format!("HTTP client setup: {e}") })
+}
+
 fn http_err(e: reqwest::Error) -> CloudError {
     CloudError::Network { msg: format!("HTTP: {e}") }
 }
@@ -463,7 +480,7 @@ mod tests {
 
     #[test]
     fn token_logon_auth_failures_map_to_auth_expired() {
-        for r in [EResult::AccessDenied, EResult::InvalidPassword, EResult::Expired] {
+        for r in [EResult::AccessDenied, EResult::InvalidPassword, EResult::Expired, EResult::Revoked] {
             assert_eq!(
                 map_token_login_error(ConnectionError::LoginError(LoginError::Unknown(r))),
                 CloudError::AuthExpired
@@ -495,6 +512,47 @@ mod tests {
         assert!(!duplicate_confirmed(&listing, "b", sha), "same name, other content");
         assert!(!duplicate_confirmed(&listing, "c", sha), "name not in cloud");
         assert!(!duplicate_confirmed(&[], "a", sha));
+    }
+
+    #[test]
+    fn token_logon_revoked_is_auth_expired() {
+        assert_eq!(
+            map_token_login_error(ConnectionError::LoginError(LoginError::Unknown(EResult::Revoked))),
+            CloudError::AuthExpired
+        );
+        assert_eq!(
+            map_token_login_error(ConnectionError::Network(NetworkError::ApiError(EResult::Revoked))),
+            CloudError::AuthExpired
+        );
+    }
+
+    #[test]
+    fn wrong_password_is_invalid_credentials() {
+        assert_eq!(
+            map_password_login_error(ConnectionError::LoginError(LoginError::InvalidCredentials)),
+            CloudError::InvalidCredentials
+        );
+    }
+
+    /// A server that accepts but never answers must fail as `Network`, not hang.
+    #[tokio::test]
+    async fn http_read_timeout_is_network_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _hold = tokio::spawn(async move {
+            let (_sock, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let client = http_client(Duration::from_secs(1), Duration::from_millis(200)).unwrap();
+        let started = std::time::Instant::now();
+        let e = client.get(format!("http://{addr}/")).send().await.map_err(http_err).unwrap_err();
+        assert!(matches!(e, CloudError::Network { .. }), "{e:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn default_http_client_builds() {
+        http_client(CONNECT_TIMEOUT, READ_TIMEOUT).unwrap();
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::backup::backup_farm;
 use crate::cloud::steam::SteamCloud;
 use crate::cloud::{CloudBackend, CloudError, CloudFile, sha1_bytes, to_hex};
-use crate::manifest::SyncManifest;
+use crate::manifest::{FarmBase, SyncManifest};
 use crate::model::{FarmSnapshot, FileBlob, FileMeta, Resolution, Side};
 use crate::paths::{cloud_name_to_rel, group_by_farm, is_farm_rel, rel_to_cloud_name};
 use crate::plan::{Action, fingerprint, plan};
@@ -34,8 +34,10 @@ pub enum SyncError {
     /// The cloud save was written by a newer game than the target can load.
     SaveTooNew { farm_id: String, save: String, game: String },
     Cloud { e: CloudError },
-    /// Phone store errors, and local I/O on the manifest or backups (as `Io`).
+    /// The phone's saves folder (`LocalStore`) failed.
     Store { e: StoreError },
+    /// The app's own storage failed: the sync manifest or the backups.
+    Local { msg: String },
 }
 
 impl std::fmt::Display for SyncError {
@@ -47,6 +49,7 @@ impl std::fmt::Display for SyncError {
             }
             SyncError::Cloud { e } => e.fmt(f),
             SyncError::Store { e } => e.fmt(f),
+            SyncError::Local { msg } => write!(f, "app storage error: {msg}"),
         }
     }
 }
@@ -66,7 +69,7 @@ impl From<StoreError> for SyncError {
 }
 
 fn io_err(what: &str, e: impl std::fmt::Display) -> SyncError {
-    SyncError::Store { e: StoreError::Io { msg: format!("{what}: {e}") } }
+    SyncError::Local { msg: format!("{what}: {e}") }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -97,6 +100,12 @@ struct Scan {
     cloud: BTreeMap<String, Vec<(String, CloudFile)>>,
     /// farm -> fingerprint of the local copy.
     local_fp: BTreeMap<String, String>,
+    /// farm -> fingerprint of the cloud copy.
+    cloud_fp: BTreeMap<String, String>,
+    /// Cloud farm absent locally -> local farms with the same id up to case.
+    /// Android shared storage is case-insensitive, so writing it would land in
+    /// those folders.
+    case_twins: BTreeMap<String, Vec<String>>,
     actions: BTreeMap<String, Action>,
     manifest: SyncManifest,
 }
@@ -169,16 +178,18 @@ impl SyncEngine {
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn sync(&self, resolutions: HashMap<String, Resolution>) -> Result<SyncReport, SyncError> {
         let _guard = self.running.lock().await;
-        if self.store.is_game_running() == Some(true) {
+        if self.store.is_game_running()? == Some(true) {
             return Err(SyncError::GameRunning);
         }
         let mut scan = self.scan().await?;
         let mut report = SyncReport { uploaded: vec![], downloaded: vec![], skipped_conflicts: vec![] };
         let actions = std::mem::take(&mut scan.actions);
         for (farm, action) in actions {
+            let twin = scan.case_twins.contains_key(&farm);
             let action = match (action, resolutions.get(&farm)) {
                 (Action::Conflict, Some(Resolution::KeepCloud)) => Action::Download,
-                (Action::Conflict, Some(Resolution::KeepPhone)) => Action::Upload,
+                // A case twin has no phone copy under this id: nothing to upload.
+                (Action::Conflict, Some(Resolution::KeepPhone)) if !twin => Action::Upload,
                 (a, _) => a,
             };
             match action {
@@ -258,9 +269,21 @@ impl SyncEngine {
         }
 
         let local_snaps = group_by_farm(local_meta);
-        let local_fp = local_snaps.iter().map(|f| (f.farm_id.clone(), fingerprint(f))).collect();
-        let actions = plan(&local_snaps, &group_by_farm(cloud_meta), &manifest);
-        Ok(Scan { local, local_info, cloud, local_fp, actions, manifest })
+        let cloud_snaps = group_by_farm(cloud_meta);
+        let fps = |snaps: &[FarmSnapshot]| snaps.iter().map(|f| (f.farm_id.clone(), fingerprint(f))).collect();
+        let (local_fp, cloud_fp) = (fps(&local_snaps), fps(&cloud_snaps));
+        let mut actions = plan(&local_snaps, &cloud_snaps, &manifest);
+
+        let mut case_twins = BTreeMap::new();
+        for id in cloud.keys().filter(|id| !local.contains_key(*id)) {
+            let lower = id.to_lowercase();
+            let twins: Vec<String> = local.keys().filter(|l| l.to_lowercase() == lower).cloned().collect();
+            if !twins.is_empty() {
+                actions.insert(id.clone(), Action::Conflict);
+                case_twins.insert(id.clone(), twins);
+            }
+        }
+        Ok(Scan { local, local_info, cloud, local_fp, cloud_fp, case_twins, actions, manifest })
     }
 
     /// Cloud SaveGameInfo bytes for preview: reuses the phone copy when the
@@ -313,18 +336,23 @@ impl SyncEngine {
             .map_err(|e| io_err("backup", e))
     }
 
-    fn record(&self, scan: &mut Scan, farm: &str, blobs: &[FileBlob]) -> Result<(), SyncError> {
-        scan.manifest.farms.insert(farm.to_string(), fingerprint(&snapshot_of(farm, blobs)));
+    fn save_base(&self, scan: &mut Scan, farm: &str, base: FarmBase) -> Result<(), SyncError> {
+        if scan.manifest.farms.get(farm) == Some(&base) {
+            return Ok(());
+        }
+        scan.manifest.farms.insert(farm.to_string(), base);
         scan.manifest.save(&self.manifest_path).map_err(|e| io_err("save manifest", e))
     }
 
+    /// Both sides identical: make that the base. When the sides differ but
+    /// neither changed since the base, the base stays as it is.
     fn record_in_sync(&self, scan: &mut Scan, farm: &str) -> Result<(), SyncError> {
-        let Some(fp) = scan.local_fp.get(farm).cloned() else { return Ok(()) };
-        if scan.manifest.farms.get(farm) == Some(&fp) {
+        let (Some(l), Some(c)) = (scan.local_fp.get(farm), scan.cloud_fp.get(farm)) else { return Ok(()) };
+        if l != c {
             return Ok(());
         }
-        scan.manifest.farms.insert(farm.to_string(), fp);
-        scan.manifest.save(&self.manifest_path).map_err(|e| io_err("save manifest", e))
+        let fp = l.clone();
+        self.save_base(scan, farm, FarmBase { phone: fp.clone(), cloud: fp })
     }
 
     async fn download_farm(&self, scan: &mut Scan, farm: &str) -> Result<(), SyncError> {
@@ -335,12 +363,19 @@ impl SyncEngine {
                 return Err(SyncError::SaveTooNew { farm_id: farm.to_string(), save, game: game.clone() });
             }
         }
+        // Back up every phone folder the write can land in: the farm itself and
+        // its case twins.
+        let mut targets: Vec<String> = scan.case_twins.get(farm).cloned().unwrap_or_default();
         if scan.local.contains_key(farm) {
-            let phone = self.read_local_farm(scan, farm, 0)?;
-            self.backup(Side::Phone, farm, &phone)?;
+            targets.push(farm.to_string());
+        }
+        for target in &targets {
+            let phone = self.read_local_farm(scan, target, 0)?;
+            self.backup(Side::Phone, target, &phone)?;
         }
         self.store.write_farm_atomic(farm.to_string(), blobs.clone())?;
-        self.record(scan, farm, &blobs)
+        let fp = fingerprint(&snapshot_of(farm, &blobs));
+        self.save_base(scan, farm, FarmBase { phone: fp.clone(), cloud: fp })
     }
 
     async fn upload_farm(&self, scan: &mut Scan, farm: &str) -> Result<(), SyncError> {
@@ -351,6 +386,24 @@ impl SyncEngine {
         }
         let batch = blobs.iter().map(|b| (rel_to_cloud_name(&b.rel_path), b.clone())).collect();
         self.cloud.upload_batch(batch).await?;
-        self.record(scan, farm, &blobs)
+        // The cloud now holds the phone files plus any cloud-only files (uploads
+        // never delete), the phone version winning on the same rel path.
+        let mut cloud_now: BTreeMap<String, FileMeta> = scan
+            .cloud
+            .get(farm)
+            .into_iter()
+            .flatten()
+            .map(|(rel, f)| {
+                let meta = FileMeta { rel_path: rel.clone(), sha1_hex: f.sha1_hex.to_ascii_lowercase(), size: f.size };
+                (rel.clone(), meta)
+            })
+            .collect();
+        let phone = snapshot_of(farm, &blobs);
+        for m in &phone.files {
+            cloud_now.insert(m.rel_path.clone(), m.clone());
+        }
+        let cloud = FarmSnapshot { farm_id: farm.to_string(), files: cloud_now.into_values().collect() };
+        let base = FarmBase { phone: fingerprint(&phone), cloud: fingerprint(&cloud) };
+        self.save_base(scan, farm, base)
     }
 }

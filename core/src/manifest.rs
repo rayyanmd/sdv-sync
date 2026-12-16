@@ -4,10 +4,18 @@ use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-/// farm_id -> fingerprint at last sync.
+/// A farm's fingerprint on each side at the last sync. The two differ when the
+/// cloud keeps files the phone doesn't have (uploads never delete cloud files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarmBase {
+    pub phone: String,
+    pub cloud: String,
+}
+
+/// farm_id -> base at last sync. A manifest that doesn't parse is an error.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncManifest {
-    pub farms: BTreeMap<String, String>,
+    pub farms: BTreeMap<String, FarmBase>,
 }
 
 impl SyncManifest {

@@ -9,10 +9,14 @@ pub fn cloud_name_to_rel(name: &str) -> Option<String> {
     is_farm_rel(rel).then(|| rel.to_string())
 }
 
-/// True if `rel` is exactly `<farm>/<file>`: two segments, neither empty, `.` or `..`.
+/// True if `rel` is exactly `<farm>/<file>`: two segments, neither empty, `.` or
+/// `..`, and a farm that doesn't start with `.` (FolderStore skips dot folders
+/// and stages writes in `.sdvsync-tmp-*` / `.sdvsync-old-*`).
 pub fn is_farm_rel(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
-    parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && *p != "." && *p != "..")
+    parts.len() == 2
+        && !parts[0].starts_with('.')
+        && parts.iter().all(|p| !p.is_empty() && *p != "." && *p != "..")
 }
 
 pub fn rel_to_cloud_name(rel: &str) -> String {

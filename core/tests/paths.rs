@@ -49,3 +49,12 @@ fn dots_inside_names_are_fine() {
     let r = "Bob.1/Bob.1_old..bak";
     assert_eq!(cloud_name_to_rel(&full(r)), Some(r.to_string()));
 }
+
+#[test]
+fn dot_farm_folders_are_none() {
+    // FolderStore skips dot dirs and stages writes in `.sdvsync-tmp-*` / `.sdvsync-old-*`.
+    for rel in [".sdvsync-tmp-Bob_1/Bob_1", ".sdvsync-old-Bob_1/SaveGameInfo", ".hidden/x"] {
+        assert_eq!(cloud_name_to_rel(&full(rel)), None, "{rel}");
+        assert!(!is_farm_rel(rel), "{rel}");
+    }
+}

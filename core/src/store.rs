@@ -29,14 +29,25 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StoreError {
 }
 
 /// The phone's saves folder (one subfolder per farm).
+///
+/// Contract for implementations (Kotlin `FolderStore`):
+/// - Failures are reported only by returning `StoreError`; any other exception
+///   reaches Rust as `StoreError::Io`.
+/// - The engine calls these methods synchronously from inside `preview`/`sync`,
+///   so Kotlin must call `preview`/`sync` off the main thread
+///   (`Dispatchers.IO`).
 #[uniffi::export(callback_interface)]
 pub trait LocalStore: Send + Sync {
     /// Every file as a rel path `"<farm>/<file>"`, e.g. `"Bob_123/SaveGameInfo"`.
+    /// Must return `Err` if any part of the folder can't be listed, never a
+    /// partial list: a farm missing from the list is treated as absent and may
+    /// be overwritten from the cloud.
     fn list_files(&self) -> Result<Vec<String>, StoreError>;
     fn read(&self, rel_path: String) -> Result<Vec<u8>, StoreError>;
-    /// Replace the farm folder with exactly `files`, all or nothing (write to a
-    /// temp dir, then rename).
+    /// Replace the farm folder's direct files with exactly `files`, all or
+    /// nothing (write to a temp dir, then rename). Nested subdirectories of the
+    /// farm folder must be left in place.
     fn write_farm_atomic(&self, farm_id: String, files: Vec<FileBlob>) -> Result<(), StoreError>;
-    /// `None` when it can't tell (Folder mode).
-    fn is_game_running(&self) -> Option<bool>;
+    /// `Ok(None)` when it can't tell (Folder mode).
+    fn is_game_running(&self) -> Result<Option<bool>, StoreError>;
 }
