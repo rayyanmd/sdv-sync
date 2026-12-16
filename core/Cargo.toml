@@ -8,6 +8,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 fake = []
+# Enables the uniffi-bindgen CLI binary only; the Android .so is built without it.
+bindgen = ["uniffi/cli"]
 
 [dependencies]
 uniffi = { version = "0.28", features = ["tokio"] }
@@ -32,3 +34,8 @@ required-features = ["fake"]
 [[test]]
 name = "engine"
 required-features = ["fake"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

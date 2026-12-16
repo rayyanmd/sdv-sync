@@ -9,3 +9,9 @@ pub mod paths;
 pub mod plan;
 pub mod savegame;
 pub mod store;
+
+/// The core crate's version (Cargo `package.version`), for the app's about line and binding checks.
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
