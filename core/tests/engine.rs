@@ -326,3 +326,53 @@ async fn upload_failure_keeps_completed_farms_recorded() {
     assert!(m.farms.contains_key("Ann_9"));
     assert!(!m.farms.contains_key("Bob_123"));
 }
+
+#[tokio::test]
+async fn identical_farm_is_recorded_then_one_sided_change_uploads() {
+    let env = Env::new("identical");
+    env.put_phone("Bob_123/Bob_123", b"same");
+    let cloud = Arc::new(FakeCloud::new());
+    put_cloud(&cloud, "Bob_123/Bob_123", b"same");
+
+    let engine = env.engine(cloud.clone());
+    assert!(engine.preview().await.unwrap().iter().all(|s| s.action == Action::InSync));
+    assert!(!env.manifest_path().exists(), "preview must not write the manifest");
+    let r = engine.sync(no_res()).await.unwrap();
+    assert!(r.uploaded.is_empty() && r.downloaded.is_empty() && r.skipped_conflicts.is_empty());
+    assert!(env.manifest().farms.contains_key("Bob_123"));
+
+    env.put_phone("Bob_123/Bob_123", b"played on phone");
+    let r = engine.sync(no_res()).await.unwrap();
+    assert_eq!(r.uploaded, vec!["Bob_123".to_string()]);
+    assert_eq!(cloud.get(&rel_to_cloud_name("Bob_123/Bob_123")), Some(b"played on phone".to_vec()));
+}
+
+#[tokio::test]
+async fn upload_committed_but_err_is_recorded_as_in_sync_next_time() {
+    let env = Env::new("committederr");
+    env.put_phone("Bob_123/Bob_123", b"v1");
+    let ok_cloud = Arc::new(FakeCloud::new());
+    env.engine(ok_cloud.clone()).sync(no_res()).await.unwrap();
+
+    // Phone changes; the upload commits every file but reports an error.
+    env.put_phone("Bob_123/Bob_123", b"v2");
+    let cloud = Arc::new(FakeCloud { fail_after_commit: true, ..Default::default() });
+    put_cloud(&cloud, "Bob_123/Bob_123", b"v1");
+    let err = env.engine(cloud.clone()).sync(no_res()).await.unwrap_err();
+    assert!(matches!(err, SyncError::Cloud { .. }), "{err:?}");
+    assert_eq!(cloud.get(&rel_to_cloud_name("Bob_123/Bob_123")), Some(b"v2".to_vec()));
+    let stale = env.manifest().farms["Bob_123"].clone();
+
+    // Next sync: both sides equal -> InSync, and the new base is recorded.
+    let engine = env.engine(ok_cloud.clone());
+    ok_cloud.insert(&rel_to_cloud_name("Bob_123/Bob_123"), b"v2".to_vec());
+    let r = engine.sync(no_res()).await.unwrap();
+    assert!(r.uploaded.is_empty() && r.downloaded.is_empty() && r.skipped_conflicts.is_empty());
+    assert_ne!(env.manifest().farms["Bob_123"], stale);
+
+    // A cloud-only change now plans a Download, not a Conflict.
+    ok_cloud.insert(&rel_to_cloud_name("Bob_123/Bob_123"), b"v3 from pc".to_vec());
+    let r = engine.sync(no_res()).await.unwrap();
+    assert_eq!(r.downloaded, vec!["Bob_123".to_string()]);
+    assert_eq!(env.phone()["Bob_123/Bob_123"], b"v3 from pc");
+}

@@ -9,12 +9,15 @@ use super::{CloudBackend, CloudError, CloudFile, sha1_bytes, to_hex};
 use crate::model::FileBlob;
 
 /// Cloud names map to content. `fail_download_of` makes downloading that one name
-/// fail; `fail_upload` makes every `upload_batch` fail without storing anything.
+/// fail; `fail_upload` makes every `upload_batch` fail without storing anything;
+/// `fail_after_commit` stores the whole batch and then returns `Err` (Steam
+/// commits per file, so a late failure can leave everything committed).
 #[derive(Debug, Default)]
 pub struct FakeCloud {
     pub files: Mutex<HashMap<String, Vec<u8>>>,
     pub fail_download_of: Option<String>,
     pub fail_upload: bool,
+    pub fail_after_commit: bool,
 }
 
 impl FakeCloud {
@@ -64,6 +67,9 @@ impl CloudBackend for FakeCloud {
         let mut stored = self.files.lock().unwrap();
         for (name, blob) in files {
             stored.insert(name, blob.bytes);
+        }
+        if self.fail_after_commit {
+            return Err(CloudError::Network { msg: "fake failure after commit".into() });
         }
         Ok(())
     }

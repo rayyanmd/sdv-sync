@@ -95,6 +95,8 @@ struct Scan {
     local_info: BTreeMap<String, Vec<u8>>,
     /// farm -> (rel path, cloud file), sorted by rel path.
     cloud: BTreeMap<String, Vec<(String, CloudFile)>>,
+    /// farm -> fingerprint of the local copy.
+    local_fp: BTreeMap<String, String>,
     actions: BTreeMap<String, Action>,
     manifest: SyncManifest,
 }
@@ -180,7 +182,10 @@ impl SyncEngine {
                 (a, _) => a,
             };
             match action {
-                Action::InSync => {}
+                // Identical on both sides: make that the base (first run, or a
+                // batch that committed but reported an error) so a later
+                // one-sided change is not mistaken for a conflict.
+                Action::InSync => self.record_in_sync(&mut scan, &farm)?,
                 Action::Conflict => report.skipped_conflicts.push(farm),
                 Action::Download => {
                     self.download_farm(&mut scan, &farm).await?;
@@ -252,8 +257,10 @@ impl SyncEngine {
             files.sort_by(|a, b| a.0.cmp(&b.0));
         }
 
-        let actions = plan(&group_by_farm(local_meta), &group_by_farm(cloud_meta), &manifest);
-        Ok(Scan { local, local_info, cloud, actions, manifest })
+        let local_snaps = group_by_farm(local_meta);
+        let local_fp = local_snaps.iter().map(|f| (f.farm_id.clone(), fingerprint(f))).collect();
+        let actions = plan(&local_snaps, &group_by_farm(cloud_meta), &manifest);
+        Ok(Scan { local, local_info, cloud, local_fp, actions, manifest })
     }
 
     /// Cloud SaveGameInfo bytes for preview: reuses the phone copy when the
@@ -308,6 +315,15 @@ impl SyncEngine {
 
     fn record(&self, scan: &mut Scan, farm: &str, blobs: &[FileBlob]) -> Result<(), SyncError> {
         scan.manifest.farms.insert(farm.to_string(), fingerprint(&snapshot_of(farm, blobs)));
+        scan.manifest.save(&self.manifest_path).map_err(|e| io_err("save manifest", e))
+    }
+
+    fn record_in_sync(&self, scan: &mut Scan, farm: &str) -> Result<(), SyncError> {
+        let Some(fp) = scan.local_fp.get(farm).cloned() else { return Ok(()) };
+        if scan.manifest.farms.get(farm) == Some(&fp) {
+            return Ok(());
+        }
+        scan.manifest.farms.insert(farm.to_string(), fp);
         scan.manifest.save(&self.manifest_path).map_err(|e| io_err("save manifest", e))
     }
 
