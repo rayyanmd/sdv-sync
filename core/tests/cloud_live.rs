@@ -72,35 +72,71 @@ async fn live_bad_token_is_auth_expired() {
 #[ignore]
 async fn live_upload_roundtrip_test_farm() {
     let Some(cloud) = login().await else { return };
-    let name = format!("{CLOUD_SAVE_PREFIX}{TEST_FARM}SaveGameInfo");
-    assert_test_farm(&name);
-    let content = b"<?xml sdvsync test".to_vec();
-    let blob = FileBlob {
-        rel_path: format!("{TEST_FARM}SaveGameInfo"),
-        bytes: content.clone(),
-        mtime_unix: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64,
-    };
-    let upload = cloud.upload_batch(vec![(name.clone(), blob)]).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    // One 2-file batch, both inside the throwaway farm (like a real farm upload).
+    let contents: [(&str, &[u8]); 2] = [
+        ("SaveGameInfo", b"<?xml sdvsync test"),
+        ("SdvSyncTest_1", b"<?xml sdvsync test farm file"),
+    ];
+    let batch: Vec<(String, FileBlob)> = contents
+        .iter()
+        .map(|(file, bytes)| {
+            let name = format!("{CLOUD_SAVE_PREFIX}{TEST_FARM}{file}");
+            assert_test_farm(&name);
+            let blob = FileBlob {
+                rel_path: format!("{TEST_FARM}{file}"),
+                bytes: bytes.to_vec(),
+                mtime_unix: now,
+            };
+            (name, blob)
+        })
+        .collect();
+    let names: Vec<String> = batch.iter().map(|(n, _)| n.clone()).collect();
+
+    let before = cloud.list().await.unwrap();
+    assert!(
+        !before.iter().any(|f| f.name.contains("SdvSyncTest")),
+        "test farm already in cloud before the test"
+    );
+
+    for name in &names {
+        assert_test_farm(name);
+    }
+    let upload = cloud.upload_batch(batch).await;
     // Verify, but always clean up before asserting.
     let listed = cloud.list().await;
-    let downloaded = cloud.download(&name).await;
-    assert_test_farm(&name);
-    let deleted = cloud.delete_file(&name).await;
+    let mut downloaded = Vec::new();
+    for name in &names {
+        downloaded.push(cloud.download(name).await);
+    }
+    let mut deleted = Vec::new();
+    for name in &names {
+        assert_test_farm(name);
+        deleted.push(cloud.delete_file(name).await);
+    }
     let after = cloud.list().await.unwrap();
-    let leftover = after.iter().any(|f| f.name == name);
 
     upload.unwrap();
     let listed = listed.unwrap();
-    let entry = listed.iter().find(|f| f.name == name).expect("uploaded file listed");
-    assert_eq!(entry.sha1_hex, sha1_hex(&content));
-    assert_eq!(entry.size, content.len() as u64);
-    assert_eq!(downloaded.unwrap(), content);
-    deleted.unwrap();
-    assert!(!leftover, "test file still in cloud after delete");
-    println!("upload roundtrip ok; test file deleted");
+    for (i, (_, bytes)) in contents.iter().enumerate() {
+        let name = &names[i];
+        let entry = listed.iter().find(|f| &f.name == name).expect("uploaded file listed");
+        assert_eq!(entry.sha1_hex, sha1_hex(bytes), "{name}");
+        assert_eq!(entry.size, bytes.len() as u64, "{name}");
+        assert_eq!(downloaded[i].as_ref().unwrap(), bytes, "{name}");
+    }
+    for d in deleted {
+        d.unwrap();
+    }
+    assert!(!after.iter().any(|f| f.name.contains("SdvSyncTest")), "test files still in cloud");
+    assert_eq!(after.len(), before.len(), "cloud file count changed");
+    println!(
+        "2-file batch roundtrip ok; both test files deleted ({} files before and after)",
+        after.len()
+    );
 }
 
 fn sha1_hex(b: &[u8]) -> String {

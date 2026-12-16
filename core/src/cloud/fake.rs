@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use super::{CloudBackend, CloudError, CloudFile, sha1_bytes};
+use super::{CloudBackend, CloudError, CloudFile, sha1_bytes, to_hex};
 use crate::model::FileBlob;
 
 /// Cloud names map to content. `fail_download_of` makes downloading that one name
@@ -67,8 +67,4 @@ impl CloudBackend for FakeCloud {
         }
         Ok(())
     }
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

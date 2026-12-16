@@ -17,7 +17,7 @@ use steam_vent_proto_steam::steammessages_cloud_steamclient::{
     CCloud_EnumerateUserFiles_Request, ClientCloudFileUploadBlockDetails,
 };
 
-use super::{CloudBackend, CloudError, CloudFile, decode_download, sha1_bytes};
+use super::{CloudBackend, CloudError, CloudFile, decode_download, sha1_bytes, to_hex};
 use crate::model::FileBlob;
 
 const APP_ID: u32 = 413150;
@@ -160,8 +160,18 @@ impl SteamCloud {
             .await;
         let begin = match begin {
             Ok(b) => b,
-            // Steam already stores exactly this content: nothing to transfer.
-            Err(NetworkError::ApiError(EResult::DuplicateRequest)) => return Ok(None),
+            // Usually means Steam already stores exactly this content. Only skip
+            // the file when the listing confirms that.
+            Err(NetworkError::ApiError(EResult::DuplicateRequest)) => {
+                let listing = self.list().await?;
+                return if duplicate_confirmed(&listing, name, &to_hex(&sha)) {
+                    Ok(None)
+                } else {
+                    Err(CloudError::Protocol {
+                        msg: format!("ClientBeginFileUpload: Steam returned DuplicateRequest for {name}, but the cloud does not hold this content"),
+                    })
+                };
+            }
             Err(e) => return Err(net_err("ClientBeginFileUpload", e)),
         };
         let mut transfer = if begin.encrypt_file() {
@@ -387,6 +397,12 @@ impl GuardDataStore for MemoryGuardStore {
     }
 }
 
+/// A `DuplicateRequest` on begin-upload is only a no-op if the cloud already
+/// lists `name` with this SHA-1.
+pub(crate) fn duplicate_confirmed(listing: &[CloudFile], name: &str, sha1_hex: &str) -> bool {
+    listing.iter().any(|f| f.name == name && f.sha1_hex.eq_ignore_ascii_case(sha1_hex))
+}
+
 async fn discover() -> Result<ServerList, CloudError> {
     ServerList::discover()
         .await
@@ -467,6 +483,18 @@ mod tests {
     fn token_logon_network_failure_is_not_auth_expired() {
         let e = map_token_login_error(ConnectionError::Network(NetworkError::Timeout));
         assert!(matches!(e, CloudError::Network { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn duplicate_request_needs_matching_name_and_sha() {
+        let f = |name: &str, sha: &str| CloudFile { name: name.into(), sha1_hex: sha.into(), size: 3, timestamp: 0 };
+        let sha = "a9993e364706816aba3e25717850c26c9cd0d89d";
+        let listing = vec![f("a", sha), f("b", "0000000000000000000000000000000000000000")];
+        assert!(duplicate_confirmed(&listing, "a", sha));
+        assert!(duplicate_confirmed(&listing, "a", &sha.to_uppercase()));
+        assert!(!duplicate_confirmed(&listing, "b", sha), "same name, other content");
+        assert!(!duplicate_confirmed(&listing, "c", sha), "name not in cloud");
+        assert!(!duplicate_confirmed(&[], "a", sha));
     }
 
     #[test]

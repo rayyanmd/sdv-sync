@@ -87,3 +87,7 @@ pub fn decode_download(
 pub(crate) fn sha1_bytes(bytes: &[u8]) -> Vec<u8> {
     Sha1::digest(bytes).to_vec()
 }
+
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
