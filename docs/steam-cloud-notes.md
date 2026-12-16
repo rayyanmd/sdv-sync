@@ -35,8 +35,22 @@ Observed in the real cloud (27 files, `platforms_to_sync = ["All"]`):
 
 **Download body:** when `raw_file_size != file_size`, the body is a **zip archive with one entry**; inflate it (`zip` crate). Verified: 8290 bytes → 60517-byte XML with a UTF-8 BOM. `encrypted` was false.
 
-## Upload (not yet run against the real cloud)
+## Upload (verified 2026-12-16, Task 3 `live_upload_roundtrip_test_farm`)
 
-`Cloud.BeginAppUploadBatch#1` (`CCloud_BeginAppUploadBatch_Request`) → for each file `Cloud.ClientBeginFileUpload#1` (`appid, file_size, raw_file_size, file_sha, time_stamp, filename, upload_batch_id`). Upload uncompressed: `file_size == raw_file_size`, `file_sha` = SHA-1 bytes. Then HTTP each `block_requests[]` (method, host, path, headers, `block_offset`/`block_length` or `explicit_body_data`) → `Cloud.ClientCommitFileUpload#1 { transfer_succeeded, appid, file_sha, filename }` → `Cloud.CompleteAppUploadBatchBlocking#1 { appid, batch_id, batch_eresult }`.
+Implemented in `core/src/cloud/steam.rs` (`SteamCloud::upload_batch`). Verified end to end against the real cloud with the throwaway file `<prefix>SdvSyncTest_1/SaveGameInfo` (18 bytes, `b"<?xml sdvsync test"`): upload, list shows the right `file_sha` and size, download returns the same bytes, delete, list no longer shows it (27 files before and after).
 
-The first real upload must go to a throwaway test farm, never one of the user's real farms. This is pinned as the first live test in Task 3.
+1. `Cloud.BeginAppUploadBatch#1` `{ appid, machine_name: "sdv-sync", files_to_upload: [names], files_to_delete: [] }` → `batch_id`.
+2. Per file, `Cloud.ClientBeginFileUpload#1` `{ appid, file_size, raw_file_size (equal: uncompressed), file_sha (20 raw SHA-1 bytes), time_stamp (unix s), filename, cell_id: connection.cell_id(), can_encrypt: false, is_shared_file: false, upload_batch_id }`. `platforms_to_sync` left unset. A `DuplicateRequest` error (Steam already holds identical content) is treated as done for that file (not exercised live).
+3. Each `block_requests[]`: HTTP `http_method` (EHTTPMethod 1 GET, 2 HEAD, 3 POST, 4 PUT, 5 DELETE) to `http(s)://{url_host}{url_path}` with `request_headers`; body = `explicit_body_data` if set, else `bytes[block_offset .. block_offset + block_length]`. Non-2xx = failure.
+4. `Cloud.ClientCommitFileUpload#1` `{ transfer_succeeded, appid, file_sha, filename }` → `file_committed` must be true. `SteamCloud` sends the commits only after every file in the batch has transferred; after a failed transfer it sends `transfer_succeeded: false` for every begun file instead.
+5. `Cloud.CompleteAppUploadBatchBlocking#1` `{ appid, batch_id, batch_eresult: 1 (OK) }`; on any failure `batch_eresult: 2 (Fail)` and the error is returned.
+
+Caveat: Steam commits per file. Deferring commits means a dropped connection during transfers commits nothing, but a failure during the commit phase itself (rare: small RPCs after all data is sent) can leave earlier files of the batch committed; the failed batch result does not roll them back. Only the single-file path (begin, PUT, commit, complete) was run live; the multi-file ordering (all begins/PUTs, then all commits) is not live-verified.
+
+## Delete
+
+`Cloud.ClientDeleteFile#1` `{ appid, filename, is_explicit_delete: true }` (`SteamCloud::delete_file`). Verified on the test file only. Not part of `CloudBackend`; the sync never deletes.
+
+## Errors
+
+steam-vent's `service_method` turns a non-OK header `eresult` into `NetworkError::ApiError(EResult)`. A malformed refresh token (e.g. `"x"`) fails locally in `Connection::access` with `ConnectionError::AccessToken(Malformed)`; it and `AccessDenied`/`InvalidPassword`/`Expired` on token logon map to `CloudError::AuthExpired`.
