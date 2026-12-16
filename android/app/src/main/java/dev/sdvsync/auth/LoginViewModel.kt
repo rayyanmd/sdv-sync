@@ -54,6 +54,12 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
         pendingCode = null
     }
 
+    /** The saved session stopped working elsewhere (main screen): forget it and ask to sign in again. */
+    fun sessionExpired() {
+        tokens.clear()
+        message = describeCloudError(CloudException.AuthExpired())
+    }
+
     /** Signs in with the saved token, or returns null if there is none or it no longer works. */
     suspend fun restore(): SteamCloud? {
         val (user, token) = tokens.load() ?: return null
@@ -66,7 +72,7 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
             cloud
         } catch (e: CloudException) {
             if (e is CloudException.AuthExpired) tokens.clear()
-            message = describe(e)
+            message = describeCloudError(e)
             null
         } catch (e: InternalException) {
             message = internalError(e)
@@ -85,7 +91,7 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
             signedInUser = user
             cloud
         } catch (e: CloudException) {
-            message = describe(e)
+            message = describeCloudError(e)
             null
         } catch (e: InternalException) {
             message = internalError(e)
@@ -99,12 +105,13 @@ class LoginViewModel(private val tokens: TokenStore) : ViewModel() {
 
     /** A Rust panic surfaced by UniFFI: show it instead of crashing the app. */
     private fun internalError(e: InternalException) = "Internal error, please report it: ${e.message}"
+}
 
-    private fun describe(e: CloudException): String = when (e) {
-        is CloudException.AuthExpired -> "Steam session expired, sign in again"
-        is CloudException.InvalidCredentials -> "Wrong Steam username or password"
-        is CloudException.GuardRequired -> "Steam Guard confirmation was cancelled or not completed"
-        is CloudException.Network -> "Can't reach Steam. Check your connection and try again. (${e.msg})"
-        is CloudException.Protocol -> "Unexpected response from Steam. Try again later. (${e.msg})"
-    }
+/** User-facing text for a Steam error. */
+fun describeCloudError(e: CloudException): String = when (e) {
+    is CloudException.AuthExpired -> "Steam session expired, sign in again"
+    is CloudException.InvalidCredentials -> "Wrong Steam username or password"
+    is CloudException.GuardRequired -> "Steam Guard confirmation was cancelled or not completed"
+    is CloudException.Network -> "Can't reach Steam. Check your connection and try again. (${e.msg})"
+    is CloudException.Protocol -> "Unexpected response from Steam. Try again later. (${e.msg})"
 }
