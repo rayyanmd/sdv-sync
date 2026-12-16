@@ -3,15 +3,16 @@ use std::collections::BTreeMap;
 
 pub const CLOUD_SAVE_PREFIX: &str = "%WinAppDataRoaming%StardewValley/Saves/";
 
-/// Cloud name -> `<farm>/<file>`. None if outside the prefix or not exactly two segments.
+/// Cloud name -> `<farm>/<file>`. None if outside the prefix or not a valid farm rel path.
 pub fn cloud_name_to_rel(name: &str) -> Option<String> {
     let rel = name.strip_prefix(CLOUD_SAVE_PREFIX)?;
-    let mut parts = rel.split('/');
-    let (farm, file) = (parts.next()?, parts.next()?);
-    if parts.next().is_some() || farm.is_empty() || file.is_empty() {
-        return None;
-    }
-    Some(rel.to_string())
+    is_farm_rel(rel).then(|| rel.to_string())
+}
+
+/// True if `rel` is exactly `<farm>/<file>`: two segments, neither empty, `.` or `..`.
+pub fn is_farm_rel(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && *p != "." && *p != "..")
 }
 
 pub fn rel_to_cloud_name(rel: &str) -> String {

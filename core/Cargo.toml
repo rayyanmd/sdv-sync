@@ -28,3 +28,7 @@ rpassword = "7.5.5"
 [[test]]
 name = "cloud_fake"
 required-features = ["fake"]
+
+[[test]]
+name = "engine"
+required-features = ["fake"]

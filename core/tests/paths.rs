@@ -36,3 +36,16 @@ fn spaces_round_trip() {
 fn root_level_file_is_none() {
     assert_eq!(cloud_name_to_rel(&full(".DS_Store")), None);
 }
+
+#[test]
+fn dot_segments_are_none() {
+    for rel in [".", "..", "./x", "../x", "Bob_1/.", "Bob_1/..", "../..", "./."] {
+        assert_eq!(cloud_name_to_rel(&full(rel)), None, "{rel}");
+    }
+}
+
+#[test]
+fn dots_inside_names_are_fine() {
+    let r = "Bob.1/Bob.1_old..bak";
+    assert_eq!(cloud_name_to_rel(&full(r)), Some(r.to_string()));
+}

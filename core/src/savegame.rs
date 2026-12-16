@@ -1,29 +1,38 @@
+use quick_xml::escape::resolve_predefined_entity;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 
 /// Text of the top-level (child of root) `<gameVersion>` element of a
 /// SaveGameInfo file. `None` if missing or not XML.
 pub fn read_game_version(save_game_info: &[u8]) -> Option<String> {
-    let bytes = save_game_info
-        .strip_prefix(&[0xEF, 0xBB, 0xBF][..])
-        .unwrap_or(save_game_info);
+    read_top_level_text(save_game_info, "gameVersion")
+}
+
+/// Trimmed text of the first child-of-root element named `tag` (BOM-safe,
+/// entity and character references resolved). `None` if missing, empty or not XML.
+pub fn read_top_level_text(xml: &[u8], tag: &str) -> Option<String> {
+    let bytes = xml.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(xml);
     let mut reader = Reader::from_reader(bytes);
     let mut depth = 0usize;
-    let mut in_version = false;
+    let mut inside = false;
     let mut text = String::new();
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf).ok()? {
             Event::Start(e) => {
                 depth += 1;
-                if depth == 2 && e.name().as_ref() == "gameVersion" {
-                    in_version = true;
+                if depth == 2 && e.name().as_ref() == tag {
+                    inside = true;
                     text.clear();
                 }
             }
-            Event::Text(t) if in_version => text.push_str(t.as_ref()),
+            Event::Text(t) if inside => text.push_str(t.as_ref()),
+            Event::GeneralRef(r) if inside => match r.resolve_char_ref().ok()? {
+                Some(c) => text.push(c),
+                None => text.push_str(resolve_predefined_entity(r.as_ref())?),
+            },
             Event::End(_) => {
-                if in_version && depth == 2 {
+                if inside && depth == 2 {
                     let v = text.trim();
                     return (!v.is_empty()).then(|| v.to_string());
                 }
