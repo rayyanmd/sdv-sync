@@ -1,0 +1,38 @@
+use sdv_sync_core::paths::*;
+
+fn full(s: &str) -> String {
+    format!("{CLOUD_SAVE_PREFIX}{s}")
+}
+
+#[test]
+fn round_trip() {
+    let c = rel_to_cloud_name("Bob_123/Bob_123");
+    assert_eq!(cloud_name_to_rel(&c), Some("Bob_123/Bob_123".to_string()));
+}
+
+#[test]
+fn no_prefix_is_none() {
+    assert_eq!(cloud_name_to_rel("Other/Bob_123/x"), None);
+}
+
+#[test]
+fn farm_without_file_is_none() {
+    assert_eq!(cloud_name_to_rel(&full("Bob_123")), None);
+}
+
+#[test]
+fn non_ascii_round_trips() {
+    let r = "Ферма_9/SaveGameInfo";
+    assert_eq!(cloud_name_to_rel(&rel_to_cloud_name(r)), Some(r.to_string()));
+}
+
+#[test]
+fn spaces_round_trip() {
+    let r = "Maksuar_1/Maksuar_1 - Copy";
+    assert_eq!(cloud_name_to_rel(&rel_to_cloud_name(r)), Some(r.to_string()));
+}
+
+#[test]
+fn root_level_file_is_none() {
+    assert_eq!(cloud_name_to_rel(&full(".DS_Store")), None);
+}
