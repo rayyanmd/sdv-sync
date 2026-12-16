@@ -12,12 +12,14 @@ use crate::model::FileBlob;
 /// fail; `fail_upload` makes every `upload_batch` fail without storing anything;
 /// `fail_after_commit` stores the whole batch and then returns `Err` (Steam
 /// commits per file, so a late failure can leave everything committed).
+/// `timestamp` is what `list` reports for every file (0 = unknown).
 #[derive(Debug, Default)]
 pub struct FakeCloud {
     pub files: Mutex<HashMap<String, Vec<u8>>>,
     pub fail_download_of: Option<String>,
     pub fail_upload: bool,
     pub fail_after_commit: bool,
+    pub timestamp: i64,
 }
 
 impl FakeCloud {
@@ -45,7 +47,7 @@ impl CloudBackend for FakeCloud {
                 name: name.clone(),
                 sha1_hex: to_hex(&sha1_bytes(bytes)),
                 size: bytes.len() as u64,
-                timestamp: 0,
+                timestamp: self.timestamp,
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));

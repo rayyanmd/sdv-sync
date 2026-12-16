@@ -12,7 +12,7 @@ use crate::manifest::{FarmBase, SyncManifest};
 use crate::model::{FarmSnapshot, FileBlob, FileMeta, Resolution, Side};
 use crate::paths::{cloud_name_to_rel, group_by_farm, is_farm_rel, rel_to_cloud_name};
 use crate::plan::{Action, fingerprint, plan};
-use crate::savegame::{read_game_version, read_top_level_text, version_newer};
+use crate::savegame::{read_game_version, read_save_date, read_top_level_text, version_newer};
 use crate::store::{LocalStore, StoreError};
 
 const SAVE_GAME_INFO: &str = "SaveGameInfo";
@@ -25,6 +25,12 @@ pub struct FarmStatus {
     pub action: Action,
     pub cloud_version: Option<String>,
     pub phone_version: Option<String>,
+    /// Conflicts only: the in-game date of the phone copy, e.g. "Spring 12, Year 3".
+    pub phone_day: Option<String>,
+    /// Conflicts only: the in-game date of the Steam Cloud copy.
+    pub cloud_day: Option<String>,
+    /// Conflicts only: the newest Steam Cloud file timestamp of the farm (unix seconds).
+    pub cloud_saved_unix: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
@@ -161,12 +167,24 @@ impl SyncEngine {
             let phone_info = scan.local_info.get(farm);
             let cloud_info = self.cloud_info(&scan, farm, phone_info).await?;
             let name = |b: Option<&Vec<u8>>| b.and_then(|b| read_top_level_text(b, "name"));
+            // Only a conflict asks the user to choose, so only it carries dates.
+            let conflict = *action == Action::Conflict;
+            let day = |b: Option<&Vec<u8>>| b.filter(|_| conflict).and_then(|b| read_save_date(b));
+            let cloud_saved_unix = scan
+                .cloud
+                .get(farm)
+                .filter(|_| conflict)
+                .and_then(|v| v.iter().map(|(_, f)| f.timestamp).max())
+                .filter(|t| *t > 0);
             out.push(FarmStatus {
                 farm_id: farm.clone(),
                 farm_name: name(phone_info).or_else(|| name(cloud_info.as_ref())),
                 action: *action,
                 cloud_version: cloud_info.as_deref().and_then(read_game_version),
                 phone_version: phone_info.and_then(|b| read_game_version(b)),
+                phone_day: day(phone_info),
+                cloud_day: day(cloud_info.as_ref()),
+                cloud_saved_unix,
             });
         }
         Ok(out)

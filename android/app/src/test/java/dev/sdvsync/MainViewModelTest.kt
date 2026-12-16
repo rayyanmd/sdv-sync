@@ -5,6 +5,7 @@ import dev.sdvsync.ui.Engine
 import dev.sdvsync.ui.EngineFactory
 import dev.sdvsync.ui.MainViewModel
 import dev.sdvsync.ui.SavesFolder
+import dev.sdvsync.ui.conflictText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -77,7 +78,7 @@ class MainViewModelTest {
 
     private fun vm(folder: FakeFolder, factory: FakeFactory) = MainViewModel(folder, factory, dispatcher)
 
-    private fun farm(id: String, action: Action) = FarmStatus(id, null, action, null, null)
+    private fun farm(id: String, action: Action) = FarmStatus(id, null, action, null, null, null, null, null)
 
     @Test
     fun no_folder_shows_choose_button_state() {
@@ -232,6 +233,26 @@ class MainViewModelTest {
         vm.onSyncConfirmed()
         assertTrue(vm.state.value.banner!!.contains("boom"))
         assertFalse(vm.state.value.busy)
+    }
+
+    @Test
+    fun conflict_text_shows_both_dates_and_neutral_wording() {
+        val f = FarmStatus("a_1", "Ann", Action.CONFLICT, "1.6.14", "1.6.15", "Spring 12, Year 3", "Fall 5, Year 4", 1_700_000_000L)
+        val text = conflictText(f) { "T$it" }
+        assertEquals(
+            "The phone and Steam Cloud copies differ.\n\n" +
+                "Phone: Spring 12, Year 3\n" +
+                "Steam Cloud: Fall 5, Year 4 (uploaded T1700000000)\n\n" +
+                "Which copy should win?",
+            text,
+        )
+        assertFalse(text.contains("since the last sync"))
+
+        val bare = conflictText(farm("b_2", Action.CONFLICT)) { "T$it" }
+        assertEquals(
+            "The phone and Steam Cloud copies differ.\n\nPhone: date unknown\nSteam Cloud: date unknown\n\nWhich copy should win?",
+            bare,
+        )
     }
 
     private companion object {

@@ -102,6 +102,13 @@ fn info(name: &str, version: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+fn dated_info(name: &str, day: u32, season: u32, year: u32) -> Vec<u8> {
+    format!(
+        "<Farmer><name>{name}</name><dayOfMonthForSaveGame>{day}</dayOfMonthForSaveGame><seasonForSaveGame>{season}</seasonForSaveGame><yearForSaveGame>{year}</yearForSaveGame><gameVersion>1.6.15</gameVersion></Farmer>"
+    )
+    .into_bytes()
+}
+
 fn put_cloud(c: &FakeCloud, rel: &str, bytes: &[u8]) {
     c.insert(&rel_to_cloud_name(rel), bytes.to_vec());
 }
@@ -330,6 +337,40 @@ async fn preview_prefers_phone_name_and_falls_back_to_cloud() {
     assert_eq!(by["Ann_9"].phone_version, None);
     assert_eq!(by["Ann_9"].action, Action::Download);
     assert_eq!(by["NoInfo_1"].farm_name, None);
+}
+
+#[tokio::test]
+async fn preview_shows_dates_only_for_conflicts() {
+    let env = Env::new("dates");
+    env.put_phone("Bob_123/SaveGameInfo", &dated_info("Bob", 12, 0, 3));
+    env.put_phone("Bob_123/Bob_123", b"phone-data");
+    env.put_phone("Up_7/SaveGameInfo", &dated_info("Up", 2, 1, 1));
+    let cloud = Arc::new(FakeCloud { timestamp: 1_700_000_000, ..Default::default() });
+    put_cloud(&cloud, "Bob_123/SaveGameInfo", &dated_info("Bob", 5, 2, 4));
+    put_cloud(&cloud, "Bob_123/Bob_123", b"cloud-data");
+    put_cloud(&cloud, "Ann_9/SaveGameInfo", &dated_info("Ann", 1, 3, 2));
+
+    let st = env.engine(cloud).preview().await.unwrap();
+    let by: HashMap<_, _> = st.iter().map(|s| (s.farm_id.as_str(), s)).collect();
+    let bob = by["Bob_123"];
+    assert_eq!(bob.action, Action::Conflict);
+    assert_eq!(bob.phone_day.as_deref(), Some("Spring 12, Year 3"));
+    assert_eq!(bob.cloud_day.as_deref(), Some("Fall 5, Year 4"));
+    assert_eq!(bob.cloud_saved_unix, Some(1_700_000_000));
+    for id in ["Ann_9", "Up_7"] {
+        let s = by[id];
+        assert_ne!(s.action, Action::Conflict, "{id}");
+        assert_eq!((s.phone_day.as_deref(), s.cloud_day.as_deref(), s.cloud_saved_unix), (None, None, None), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn conflict_dates_missing_when_not_in_save_game_info() {
+    let (env, cloud) = conflicting("nodates");
+    let st = env.engine(cloud).preview().await.unwrap();
+    assert_eq!(st[0].action, Action::Conflict);
+    assert_eq!((st[0].phone_day.as_deref(), st[0].cloud_day.as_deref()), (None, None));
+    assert_eq!(st[0].cloud_saved_unix, None, "FakeCloud timestamp 0 means unknown");
 }
 
 #[tokio::test]

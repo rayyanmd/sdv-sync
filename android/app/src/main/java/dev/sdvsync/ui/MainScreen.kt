@@ -93,7 +93,8 @@ fun MainScreen(vm: MainViewModel) {
     }
 
     conflictFor?.let { farmId ->
-        val name = state.farms.find { it.farmId == farmId }?.let(::displayName) ?: farmId
+        val farm = state.farms.find { it.farmId == farmId }
+        val name = farm?.let(::displayName) ?: farmId
         val choose = { res: Resolution ->
             vm.resolve(farmId, res)
             conflictFor = null
@@ -101,7 +102,7 @@ fun MainScreen(vm: MainViewModel) {
         AlertDialog(
             onDismissRequest = { conflictFor = null },
             title = { Text(name) },
-            text = { Text("This farm changed on both Steam Cloud and the phone since the last sync. Which copy should win?") },
+            text = { Text(farm?.let(::conflictText) ?: "The phone and Steam Cloud copies differ. Which copy should win?") },
             confirmButton = { TextButton(onClick = { choose(Resolution.KEEP_CLOUD) }) { Text("Keep Steam Cloud") } },
             dismissButton = { TextButton(onClick = { choose(Resolution.KEEP_PHONE) }) { Text("Keep Phone") } },
         )

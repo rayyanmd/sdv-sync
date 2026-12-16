@@ -8,6 +8,22 @@ pub fn read_game_version(save_game_info: &[u8]) -> Option<String> {
     read_top_level_text(save_game_info, "gameVersion")
 }
 
+/// The in-game date a SaveGameInfo was saved on, as "Spring 12, Year 3".
+/// `None` if any part is missing or out of range.
+pub fn read_save_date(save_game_info: &[u8]) -> Option<String> {
+    const SEASONS: [&str; 4] = ["Spring", "Summer", "Fall", "Winter"];
+    let num = |tag| read_top_level_text(save_game_info, tag)?.parse::<u32>().ok();
+    let day = num("dayOfMonthForSaveGame")?;
+    let year = num("yearForSaveGame")?;
+    // Saved as 0..=3; accept a season name too.
+    let season = read_top_level_text(save_game_info, "seasonForSaveGame")?;
+    let season = match season.parse::<usize>() {
+        Ok(i) => *SEASONS.get(i)?,
+        Err(_) => *SEASONS.iter().find(|s| s.eq_ignore_ascii_case(&season))?,
+    };
+    Some(format!("{season} {day}, Year {year}"))
+}
+
 /// Trimmed text of the first child-of-root element named `tag` (BOM-safe,
 /// entity and character references resolved). `None` if missing, empty or not XML.
 pub fn read_top_level_text(xml: &[u8], tag: &str) -> Option<String> {
