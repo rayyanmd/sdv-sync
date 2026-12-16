@@ -41,12 +41,6 @@ android {
     buildFeatures {
         compose = true
     }
-
-    sourceSets {
-        getByName("main") {
-            kotlin.srcDir("build/generated/uniffi")
-        }
-    }
 }
 
 kotlin {
@@ -58,6 +52,7 @@ kotlin {
 /**
  * Builds the Rust core for arm64-v8a into jniLibs with cargo-ndk, then generates the
  * Kotlin bindings (package `uniffi.sdv_sync_core`) from the built library.
+ * [features] are Cargo features of `sdv_sync_core` (debug builds add `fake`).
  */
 abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:Internal
@@ -73,6 +68,9 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) 
     @get:Input
     abstract val cargo: Property<String>
 
+    @get:Input
+    abstract val features: ListProperty<String>
+
     @get:OutputDirectory
     abstract val jniLibsDir: DirectoryProperty
 
@@ -83,12 +81,16 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) 
     fun build() {
         val root = workspaceDir.get().asFile
         val env = mapOf("ANDROID_NDK_HOME" to ndkDir.get())
+        val featureArgs = features.get().takeIf { it.isNotEmpty() }?.let { listOf("--features", it.joinToString(",")) }.orEmpty()
+        jniLibsDir.get().asFile.deleteRecursively()
         exec.exec {
             workingDir = root
             environment(env)
             commandLine(
-                cargo.get(), "ndk", "-t", "arm64-v8a", "-o", jniLibsDir.get().asFile.absolutePath,
-                "build", "--release", "-p", "sdv_sync_core",
+                listOf(
+                    cargo.get(), "ndk", "-t", "arm64-v8a", "-o", jniLibsDir.get().asFile.absolutePath,
+                    "build", "--release", "-p", "sdv_sync_core",
+                ) + featureArgs,
             )
         }
         val lib = jniLibsDir.get().file("arm64-v8a/libsdv_sync_core.so").asFile
@@ -108,24 +110,33 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) 
 
 val rustWorkspace = rootProject.layout.projectDirectory.dir("..")
 
-val cargoBuild = tasks.register<CargoBuild>("cargoBuild") {
-    group = "build"
-    description = "Builds sdv_sync_core for arm64-v8a and generates its Kotlin bindings."
-    workspaceDir.set(rustWorkspace)
-    rustSources.from(
-        rustWorkspace.file("Cargo.toml"),
-        rustWorkspace.file("Cargo.lock"),
-        rustWorkspace.file("core/Cargo.toml"),
-        rustWorkspace.dir("core/src"),
-    )
-    ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
-    val homeCargo = File(System.getProperty("user.home"), ".cargo/bin/cargo")
-    cargo.set(if (homeCargo.canExecute()) homeCargo.absolutePath else "cargo")
-    jniLibsDir.set(layout.projectDirectory.dir("src/main/jniLibs"))
-    bindingsDir.set(layout.buildDirectory.dir("generated/uniffi"))
+/**
+ * One Rust build per variant, wired in as that variant's generated jniLibs and Kotlin
+ * sources. Only debug builds (and so androidTest) get feature `fake`, which exports
+ * `FakeSteamCloud` and `SyncEngine.withFakeCloud`; release builds never contain them.
+ */
+androidComponents {
+    onVariants { variant ->
+        val cargoBuild = tasks.register<CargoBuild>("cargoBuild${variant.name.replaceFirstChar { it.uppercase() }}") {
+            group = "build"
+            description = "Builds sdv_sync_core for arm64-v8a and generates its Kotlin bindings (${variant.name})."
+            workspaceDir.set(rustWorkspace)
+            rustSources.from(
+                rustWorkspace.file("Cargo.toml"),
+                rustWorkspace.file("Cargo.lock"),
+                rustWorkspace.file("core/Cargo.toml"),
+                rustWorkspace.dir("core/src"),
+            )
+            ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
+            val homeCargo = File(System.getProperty("user.home"), ".cargo/bin/cargo")
+            cargo.set(if (homeCargo.canExecute()) homeCargo.absolutePath else "cargo")
+            features.set(if (variant.buildType == "debug") listOf("fake") else emptyList())
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoBuild::jniLibsDir)
+        // `java`, not `kotlin`: Kotlin compilation picks up generated java dirs but not AGP's kotlin ones.
+        variant.sources.java?.addGeneratedSourceDirectory(cargoBuild, CargoBuild::bindingsDir)
+    }
 }
-
-tasks.named("preBuild") { dependsOn(cargoBuild) }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.06.01")

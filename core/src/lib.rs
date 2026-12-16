@@ -9,6 +9,8 @@ pub mod paths;
 pub mod plan;
 pub mod savegame;
 pub mod store;
+#[cfg(feature = "fake")]
+pub mod testing;
 
 /// The core crate's version (Cargo `package.version`), for the app's about line and binding checks.
 #[uniffi::export]
