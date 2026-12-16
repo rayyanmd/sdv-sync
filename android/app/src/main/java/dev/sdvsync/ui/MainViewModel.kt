@@ -13,6 +13,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -142,7 +143,9 @@ class MainViewModel(
         val conflicts = _state.value.farms.filter { it.action == Action.CONFLICT }.map { it.farmId }.toSet()
         val res = _resolutions.value.filterKeys { it in conflicts }
         launchBusy {
-            val report = withEngine(t) { it.sync(res) }
+            // Not cancellable: Steam commits file by file, so dropping the sync
+            // (e.g. leaving the screen) could leave a half-updated cloud farm.
+            val report = withEngine(t) { withContext(NonCancellable) { it.sync(res) } }
             _resolutions.value = emptyMap()
             val synced = syncedBanner(report)
             _state.update { it.copy(banner = synced) }

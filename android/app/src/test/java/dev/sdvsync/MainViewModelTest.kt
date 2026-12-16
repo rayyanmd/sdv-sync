@@ -6,6 +6,12 @@ import dev.sdvsync.ui.EngineFactory
 import dev.sdvsync.ui.MainViewModel
 import dev.sdvsync.ui.SavesFolder
 import dev.sdvsync.ui.conflictText
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.CreationExtras
+import kotlin.reflect.KClass
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -46,9 +52,16 @@ class MainViewModelTest {
         var report: SyncReport = SyncReport(emptyList(), emptyList(), emptyList()),
         var previewError: Exception? = null,
         var syncError: Exception? = null,
+        /** When set, sync suspends until it completes. */
+        var syncGate: CompletableDeferred<Unit>? = null,
     ) : Engine {
         var previews = 0
         val syncs = mutableListOf<Map<String, Resolution>>()
+        var syncsFinished = 0
+        var closed = 0
+        override fun close() {
+            closed++
+        }
         override suspend fun preview(): List<FarmStatus> {
             previews++
             previewError?.let { throw it }
@@ -56,7 +69,9 @@ class MainViewModelTest {
         }
         override suspend fun sync(res: Map<String, Resolution>): SyncReport {
             syncs += res
+            syncGate?.await()
             syncError?.let { throw it }
+            syncsFinished++
             return report
         }
     }
@@ -253,6 +268,32 @@ class MainViewModelTest {
             "The phone and Steam Cloud copies differ.\n\nPhone: date unknown\nSteam Cloud: date unknown\n\nWhich copy should win?",
             bare,
         )
+    }
+
+    @Test
+    fun leaving_the_screen_mid_sync_lets_the_sync_finish() {
+        val gate = CompletableDeferred<Unit>()
+        val engine = FakeEngine(farms = listOf(farm("a_1", Action.UPLOAD)), syncGate = gate)
+        val store = ViewModelStore()
+        val vm = ViewModelProvider.create(
+            store,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: KClass<T>, extras: CreationExtras): T =
+                    vm(FakeFolder(saved = SAVES), FakeFactory(engine)) as T
+            },
+        )[MainViewModel::class]
+        vm.start()
+        vm.onSyncClicked()
+        vm.onSyncConfirmed()
+        assertEquals(1, engine.syncs.size)
+        assertEquals(0, engine.syncsFinished)
+
+        store.clear() // cancels viewModelScope, as leaving the screen does
+        gate.complete(Unit)
+
+        assertEquals("a cancelled scope must not abandon a sync half way", 1, engine.syncsFinished)
+        assertTrue("engine closed after the sync", engine.closed >= 2)
     }
 
     private companion object {
