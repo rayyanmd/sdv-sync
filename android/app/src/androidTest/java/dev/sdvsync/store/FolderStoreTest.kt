@@ -91,6 +91,26 @@ class FolderStoreTest {
     }
 
     @Test
+    fun writeFarmAtomic_error_is_reported_as_Io_and_keeps_old_files() {
+        // A JVM Error (OOM, StackOverflow) must reach Rust as a failure, never as success.
+        put("Bob_1/Bob_1", "old farm")
+        put("Bob_1/SaveGameInfo", "old info")
+        for (err in listOf<Throwable>(OutOfMemoryError("injected"), StackOverflowError("injected"))) {
+            val s = FolderStore(ctx, Uri.fromFile(saves), failOnWrite = 1) { err }
+            try {
+                s.writeFarmAtomic("Bob_1", listOf(blob("Bob_1/Bob_1", "new farm"), blob("Bob_1/SaveGameInfo", "new info")))
+                fail("expected StoreException.Io for $err")
+            } catch (e: StoreException.Io) {
+                assertTrue(e.msg, e.msg.contains(err.javaClass.simpleName))
+            }
+            assertEquals("old farm", File(saves, "Bob_1/Bob_1").readText())
+            assertEquals("old info", File(saves, "Bob_1/SaveGameInfo").readText())
+            assertEquals(listOf("Bob_1"), saves.list()!!.toList())
+            assertEquals(emptyList<String>(), leftovers())
+        }
+    }
+
+    @Test
     fun writeFarmAtomic_keeps_nested_subdirs() {
         put("Bob_1/Bob_1", "old farm")
         put("Bob_1/mods/data.json", "mod data")

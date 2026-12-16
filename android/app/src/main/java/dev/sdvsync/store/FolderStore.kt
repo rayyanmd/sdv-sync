@@ -14,15 +14,17 @@ import uniffi.sdv_sync_core.StoreException
 
 /**
  * Cinderbox's saves folder (one subfolder per farm) through a SAF tree the user
- * picked once. Every failure leaves as a [StoreException].
+ * picked once. Every failure, including a JVM `Error`, leaves as a [StoreException].
  *
  * @param failOnWrite test-only: the 0-based index of the blob whose write fails
  *   inside [writeFarmAtomic].
+ * @param writeFailure test-only: what that failing write throws.
  */
 class FolderStore(
     ctx: Context,
     private val tree: Uri,
     private val failOnWrite: Int? = null,
+    private val writeFailure: () -> Throwable = { IOException("injected write failure") },
 ) : LocalStore {
     private val ctx = ctx.applicationContext
 
@@ -88,7 +90,7 @@ class FolderStore(
         try {
             if (nameOf(tmp) != tmpName) throw StoreException.Io("can't create $tmpName")
             files.forEachIndexed { i, blob ->
-                if (i == failOnWrite) throw IOException("injected write failure")
+                if (i == failOnWrite) throw writeFailure()
                 writeFile(tmp, names[i], blob.bytes)
             }
             if (farm != null) {
@@ -97,7 +99,8 @@ class FolderStore(
                 moved = farm
             }
             renameExact(tmp, farmId)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable, not Exception: an Error mid-write must still clean up.
             quietly { tmp.delete() }
             moved?.let { old -> quietly { renameExact(old, farmId) } }
             throw e
@@ -205,6 +208,10 @@ class FolderStore(
             throw StoreException.NotFound()
         } catch (e: Exception) {
             throw StoreException.Io(e.message ?: e.toString())
+        } catch (e: Throwable) {
+            // UniFFI's callback glue only catches Exception: an Error escaping here
+            // would reach Rust as success.
+            throw StoreException.Io(e.toString())
         }
 
     private companion object {
