@@ -91,11 +91,56 @@ cd android
 ./gradlew connectedDebugAndroidTest     # installs and runs instrumented tests on the phone
 ```
 
-`:app:cargoBuild` (a dependency of `preBuild`) runs
-`cargo ndk -t arm64-v8a -o app/src/main/jniLibs build --release -p sdv_sync_core`, then
-`cargo run -p sdv_sync_core --features bindgen --bin uniffi-bindgen -- generate --library app/src/main/jniLibs/arm64-v8a/libsdv_sync_core.so --language kotlin --out-dir app/build/generated/uniffi`.
+Each variant has its own Rust build task, `:app:cargoBuildDebug` / `:app:cargoBuildRelease`,
+wired in as that variant's generated jniLibs and Kotlin sources. It runs
+`cargo ndk -t arm64-v8a -o app/build/generated/jniLibs/cargoBuild<Variant> build --release -p sdv_sync_core [--features fake]`,
+then
+`cargo run -p sdv_sync_core --features bindgen --bin uniffi-bindgen -- generate --library <that .so> --language kotlin --out-dir app/build/generated/java/cargoBuild<Variant>`.
 The `bindgen` feature turns on uniffi's CLI for the `uniffi-bindgen` binary only; the
-Android library is built without it.
+Android library is built without it. Only the **debug** build adds feature `fake`, which
+exports `FakeSteamCloud` and `SyncEngine.withFakeCloud` for the instrumented
+engine test (`EngineFolderStoreTest`); the release `.so` and bindings never contain them.
+If an old checkout left `app/src/main/jniLibs/`, delete it (it would clash with the
+generated libraries).
 
 Rust tests (host): `cargo test -p sdv_sync_core --features fake`. Never run
 `cargo test -- --ignored` casually: those tests use a real Steam account.
+
+## App backups on the phone
+
+Before every overwrite the app backs up the farm into its private storage:
+`files/backups/cinderbox/<farm>/<phone|cloud>/<unix time>/<farm>/<file>` (the newest
+5 per farm and side are kept). The sync manifest is `files/manifest-cinderbox.json`.
+Only the debug build is `run-as`-able.
+
+List them:
+
+```sh
+adb shell run-as dev.sdvsync ls -R files/backups/cinderbox
+```
+
+Copy one file out:
+
+```sh
+adb exec-out run-as dev.sdvsync cat files/backups/cinderbox/<farm>/phone/<time>/<farm>/SaveGameInfo > SaveGameInfo
+```
+
+Copy all backups out as a tarball:
+
+```sh
+adb exec-out run-as dev.sdvsync tar -cf - files/backups/cinderbox > sdvsync-backups.tar
+mkdir sdvsync-backups && tar -xf sdvsync-backups.tar -C sdvsync-backups
+```
+
+Restore a farm into Cinderbox's saves folder (close Cinderbox first; this replaces
+the farm's files there, so make sure you back up the current folder too):
+
+```sh
+# a backup dir holds <farm>/<files>; push that <farm> folder
+adb shell mkdir -p /storage/emulated/0/StardewValley/desktop/Saves/<farm>
+adb push sdvsync-backups/files/backups/cinderbox/<farm>/phone/<time>/<farm>/. \
+  /storage/emulated/0/StardewValley/desktop/Saves/<farm>/
+```
+
+After a manual restore, the next preview shows that farm as Upload (or Conflict if
+the cloud changed too), since the phone copy no longer matches the last sync.
