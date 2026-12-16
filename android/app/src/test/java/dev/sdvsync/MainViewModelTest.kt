@@ -38,9 +38,11 @@ class MainViewModelTest {
     /** Trees are plain strings here; `android.net.Uri` can't be built on the JVM. */
     private class FakeFolder(var saved: String? = null, val valid: Set<String> = setOf(SAVES)) : SavesFolder {
         val remembered = mutableListOf<String>()
+        var rememberError: RuntimeException? = null
         override fun saved(): String? = saved
         override fun isValid(tree: String) = tree in valid
         override fun remember(tree: String) {
+            rememberError?.let { throw it }
             remembered += tree
             saved = tree
         }
@@ -294,6 +296,21 @@ class MainViewModelTest {
 
         assertEquals("a cancelled scope must not abandon a sync half way", 1, engine.syncsFinished)
         assertTrue("engine closed after the sync", engine.closed >= 2)
+    }
+
+    @Test
+    fun lost_folder_permission_on_pick_shows_banner() {
+        val factory = FakeFactory(FakeEngine())
+        val folder = FakeFolder().apply { rememberError = SecurityException("no persistable grant") }
+        val vm = vm(folder, factory)
+        vm.start()
+
+        vm.onTreePicked(SAVES)
+
+        assertEquals(MainViewModel.FOLDER_ACCESS, vm.state.value.banner)
+        assertNull(vm.state.value.treeUri)
+        assertTrue(factory.opened.isEmpty())
+        assertFalse(vm.state.value.busy)
     }
 
     private companion object {

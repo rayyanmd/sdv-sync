@@ -116,7 +116,13 @@ class MainViewModel(
             _state.update { it.copy(banner = PICK_SAVES) }
             return
         }
-        folder.remember(picked)
+        try {
+            folder.remember(picked)
+        } catch (e: SecurityException) {
+            // The picker's grant can't be made persistent (revoked or not persistable).
+            _state.update { it.copy(banner = FOLDER_ACCESS) }
+            return
+        }
         tree = picked
         _resolutions.value = emptyMap()
         _state.update { it.copy(treeUri = folder.toUri(picked), farms = emptyList(), banner = null) }
@@ -200,6 +206,7 @@ class MainViewModel(
 
     companion object {
         const val PICK_SAVES = "Pick the StardewValley/desktop/Saves folder."
+        const val FOLDER_ACCESS = "Couldn't keep access to that folder. Choose it again."
 
         fun syncedBanner(r: SyncReport): String {
             val base = "Synced: ${r.uploaded.size} uploaded, ${r.downloaded.size} downloaded"
